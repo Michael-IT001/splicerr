@@ -18,6 +18,8 @@ import { renderAudioBufferToWav } from "$lib/shared/audio-render-worker-client"
 
 import { effectiveSampleBpm, isOneShotSample, tempoMultiplierFor } from "./sample-tempo.svelte"
 
+import { stretchProfileFor, renderProfileKey } from "./stretch-profile.svelte"
+
 export type DawStretchedSample = {
     path: string
     durationSeconds: number
@@ -119,6 +121,8 @@ async function encodeSampleWavWithDuration(
     }
 
     throwIfCancelled()
+    const profile = stretchProfileFor(sampleAsset)
+    const correctDelay = config.cut_mp3_delay
     const decoded = options.releaseSourceAfterRender
         ? await (async () => {
               const bytes = await getDescrambledSampleBytes(
@@ -139,12 +143,20 @@ async function encodeSampleWavWithDuration(
           })
 
     throwIfCancelled()
-    const metadataDuration = (sampleAsset.duration / 1000) / tempoRatio
+    const sourceDuration = sampleAsset.duration / 1000
+    const metadataDuration = sourceDuration / tempoRatio
+    // A gapless decoder may already have removed MP3 delay. Never unconditionally
+    // cut into a kick at frame zero: trim only excess duration beyond metadata.
+    const excess = Number.isFinite(sourceDuration) && sourceDuration > 0
+        ? Math.max(0, decoded.duration - sourceDuration) : 0
+    const trimStartSeconds = correctDelay ? Math.min(0.012, excess) : 0
     const rendered = await renderAudioBufferToWav(decoded, {
         semitones,
         tempoRatio,
-        trimStartSeconds: config.cut_mp3_delay ? 0.012 : 0,
-        maxDurationSeconds: trimToMetadataDuration ? metadataDuration : null,
+        profile,
+        trimStartSeconds,
+        maxDurationSeconds: trimToMetadataDuration && Number.isFinite(metadataDuration) && metadataDuration > 0
+            ? metadataDuration : null,
         signal: options.signal,
     })
     throwIfCancelled()
@@ -193,7 +205,7 @@ export async function saveSample(sampleAsset: SampleAsset) {
     const semitones = semitonesFor(sampleAsset)
     const absolutePath = await absoluteSamplePath(
         sampleAsset,
-        transposeSuffix(semitones)
+        `${transposeSuffix(semitones)}${semitones ? `_${renderProfileKey(sampleAsset)}` : ""}`
     )
 
     if (!absolutePath) {
@@ -228,7 +240,7 @@ export async function saveDawStretchedSampleInfo(
         !oneShot && sourceBpm && sourceBpm > 0 && dawBpm > 0
             ? Number(dawBpm.toFixed(2)) / sourceBpm
             : tempoMultiplierFor(sampleAsset)
-    const suffix = `${transposeSuffix(semitones)}_daw_grid_v3_${dawBpm.toFixed(2)}bpm_${tempoMultiplierFor(sampleAsset)}x_${config.cut_mp3_delay ? "cut" : "raw"}`
+    const suffix = `${transposeSuffix(semitones)}_daw_${renderProfileKey(sampleAsset)}_${dawBpm.toFixed(2)}bpm_${tempoMultiplierFor(sampleAsset)}x_${config.cut_mp3_delay ? "cut" : "raw"}`
     const absolutePath = await absoluteSamplePath(sampleAsset, suffix)
 
     if (!absolutePath) {

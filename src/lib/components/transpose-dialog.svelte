@@ -45,7 +45,8 @@
         clearTransposedCache()
         if (dawSync.connected) {
             notifyDawTransposeChanged()
-        } else {
+        }
+        if (!dawSync.connected || !dawSync.playing) {
             globalAudio.reloadCurrent()
         }
     }

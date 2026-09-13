@@ -1,4 +1,7 @@
+import type { StretchProfile } from "./stretch-profile.svelte"
+
 type RenderAudioOptions = {
+    profile?: StretchProfile
     semitones: number
     tempoRatio: number
     trimStartSeconds: number
@@ -132,7 +135,9 @@ function pumpQueue() {
     try {
         getWorker().postMessage(job.request, { transfer: job.transfer })
     } catch (err) {
-        failActiveJob(err instanceof Error ? err : new Error(String(err)))
+        queueMicrotask(() => {
+            if (activeId === id) failActiveJob(err instanceof Error ? err : new Error(String(err)))
+        })
     }
 }
 

@@ -23,7 +23,8 @@ export async function decodeAudioFromURL(
     options: DecodeOptions = {}
 ): Promise<AudioBuffer> {
     throwIfAborted(options.signal)
-    const response = await fetch(url)
+    const response = await fetch(url, { signal: options.signal })
+    if (!response.ok) throw new Error(`Audio decode download failed (${response.status})`)
     throwIfAborted(options.signal)
     const arrayBuffer = await response.arrayBuffer()
     return await decodeAudioFromArrayBuffer(arrayBuffer, options)

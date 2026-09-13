@@ -1,5 +1,5 @@
-import type { PackAsset, SampleAsset } from "$lib/splice/types"
-import { loading } from "$lib/shared/loading.svelte"
+import type { SampleAsset } from "$lib/splice/types"
+import { toast } from "./toasts.svelte"
 import { config } from "$lib/shared/config.svelte"
 import {
     dataStore,
@@ -8,6 +8,7 @@ import {
 } from "$lib/shared/store.svelte"
 
 let prevVolume = 0.8
+let playbackGeneration = 0
 
 export const globalAudio = $state({
     ref: null! as HTMLAudioElement,
@@ -31,8 +32,10 @@ export const globalAudio = $state({
             this.volume = prevVolume
         }
     },
-    async selectSampleAsset(sampleAsset: SampleAsset, play: boolean = true) {
+    async selectSampleAsset(sampleAsset: SampleAsset, _play: boolean = true) {
         if (this.currentAsset?.uuid != sampleAsset.uuid) {
+            playbackGeneration++
+            this.ref?.pause()
             this.paused = true
             this.currentTime = 0
 
@@ -47,18 +50,10 @@ export const globalAudio = $state({
             }
 
             this.currentAsset = sampleAsset
-            // this.ref.src = await getDescrambledSampleURL(sampleAsset)
         }
-        // if (play) {
-        //     this.playSampleAsset(sampleAsset)
-        // }
-        // TODO: this is kinda borked
     },
     async playSampleAsset(sampleAsset: SampleAsset, from: number = 0) {
-        if (loading.samples.has(sampleAsset.uuid)) {
-            console.info("🐢 Already loading sample")
-            return
-        }
+        const generation = ++playbackGeneration
         this.ref.src = ""
         this.currentTime = 0
 
@@ -73,27 +68,39 @@ export const globalAudio = $state({
         }
 
         this.currentAsset = sampleAsset
-        this.ref.src = await getPlaybackSampleURL(sampleAsset)
-        if (this.currentAsset.uuid != sampleAsset.uuid) {
-            return
+        try {
+            const src = await getPlaybackSampleURL(sampleAsset)
+            if (generation !== playbackGeneration || this.currentAsset?.uuid !== sampleAsset.uuid) return
+            this.ref.src = src
+            this.ref.currentTime = Math.max(0, from)
+            this.ref.loop = sampleAsset.asset_category_slug === "loop" && config.repeat_audio
+            await this.ref.play()
+        } catch (error) {
+            if (generation !== playbackGeneration) return
+            this.loading = false
+            this.paused = true
+            toast({ title: "Unable to play sample", description: String(error), variant: "error" })
         }
-        this.ref.currentTime = from
-        this.ref.loop = sampleAsset.asset_category_slug == "loop" && config.repeat_audio
-        this.ref.play()
     },
     // Reload the currently playing sample (e.g. after transpose settings change),
     // preserving playback position and play/pause state.
     async reloadCurrent() {
         const asset = this.currentAsset
         if (!asset) return
+        const generation = ++playbackGeneration
         const wasPaused = this.paused
         const from = this.ref.currentTime || 0
-        const src = await getPlaybackSampleURL(asset)
-        if (this.currentAsset?.uuid != asset.uuid) return
-        this.ref.src = src
-        this.ref.currentTime = from
-        this.ref.loop =
-            asset.asset_category_slug == "loop" && config.repeat_audio
-        if (!wasPaused) this.ref.play()
+        try {
+            const src = await getPlaybackSampleURL(asset)
+            if (generation !== playbackGeneration || this.currentAsset?.uuid !== asset.uuid) return
+            this.ref.src = src
+            this.ref.currentTime = from
+            this.ref.loop = asset.asset_category_slug === "loop" && config.repeat_audio
+            if (!wasPaused) await this.ref.play()
+        } catch (error) {
+            if (generation !== playbackGeneration) return
+            this.loading = false
+            toast({ title: "Unable to update preview", description: String(error), variant: "error" })
+        }
     },
 })

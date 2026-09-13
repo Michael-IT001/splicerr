@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { untrack } from "svelte"
     import { loading } from "$lib/shared/loading.svelte"
     import { uid } from "$lib/shared/uid"
     import { fetch as tauriFetch } from "@tauri-apps/plugin-http"
@@ -26,57 +27,46 @@
 
     let loadedSrc = $state("")
 
-    let isLoading = $state(false)
-
+    let failedSrc = $state("")
     let isInView = $state(true)
-
-    const loaded = $derived(loadedSrc == src)
+    const loaded = $derived(loadedSrc === src)
 
     $effect(() => {
-        if (!isLoading && !loaded && !loading.fetchError) {
-            fetchWaveform()
-        }
+        const requestedSrc = src
+        if (!isInView || !requestedSrc || loadedSrc === requestedSrc || failedSrc === requestedSrc) return
+        const controller = new AbortController()
+        untrack(() => { void fetchWaveform(requestedSrc, controller.signal) })
+        return () => controller.abort()
     })
 
-    function fetchWaveform() {
-        isLoading = true
-        loading.waveformsCount += 1
-        const loadingSrc = src
-        fetch(src).catch((err) => {
-            console.info("🌐 Browser waveform fetch failed, falling back to Tauri HTTP", err)
-            return tauriFetch(src)
-        })
-            .then((resp) => {
-                if (loadingSrc == src) {
-                    if (resp.headers.get("content-encoding") == "gzip") {
-                        resp.arrayBuffer().then((buff) => {
-                            const inflated = pako.inflate(
-                                new Uint8Array(buff),
-                                {
-                                    to: "string",
-                                }
-                            )
-                            waveform = JSON.parse(inflated)
-                        })
-                    } else {
-                        resp.json().then((json) => {
-                            waveform = json
-                        })
-                    }
-                    loadedSrc = src
-                    loading.waveformsCount -= 1
-                    isLoading = false
-                } else {
-                    console.info("🕜 Ignored stale waveform")
-                    loading.waveformsCount -= 1
-                    isLoading = false
-                }
+    async function fetchWaveform(requestedSrc: string, signal: AbortSignal) {
+        loading.waveformsCount++
+        try {
+            const response = await fetch(requestedSrc, { signal }).catch((error) => {
+                if (signal.aborted) throw error
+                return tauriFetch(requestedSrc, { signal })
             })
-            .catch((error: Error) => {
-                console.error("⚠️ Failed loading waveform", error)
-                loading.waveformsCount -= 1
-                isLoading = false
-            })
+            if (!response.ok) throw new Error(`Waveform download failed (${response.status})`)
+            const bytes = new Uint8Array(await response.arrayBuffer())
+            // Browsers transparently decompress Content-Encoding. Inspect bytes,
+            // not the header, to avoid attempting to inflate already-decoded JSON.
+            const text = bytes[0] === 0x1f && bytes[1] === 0x8b
+                ? pako.inflate(bytes, { to: "string" }) : new TextDecoder().decode(bytes)
+            const data: unknown = JSON.parse(text)
+            if (!Array.isArray(data) || !data.every((value) => typeof value === "number" && Number.isFinite(value))) {
+                throw new Error("Invalid waveform data")
+            }
+            if (signal.aborted || requestedSrc !== src) return
+            waveform = data.map((value) => Math.min(1, Math.max(0, value)))
+            loadedSrc = requestedSrc
+        } catch (error) {
+            if (!signal.aborted && requestedSrc === src) {
+                failedSrc = requestedSrc
+                console.warn("Unable to load waveform", error)
+            }
+        } finally {
+            loading.waveformsCount = Math.max(0, loading.waveformsCount - 1)
+        }
     }
 
     function generateWaveformPath(data: number[]) {

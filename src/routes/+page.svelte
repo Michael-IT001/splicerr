@@ -40,7 +40,7 @@
         findCollection,
         removeSample,
     } from "$lib/shared/collections.svelte"
-    import { dawSync } from "$lib/shared/daw-sync.svelte"
+    import { dawSync, isDawTransportActive, toggleDawSyncedPlayback } from "$lib/shared/daw-sync.svelte"
     import type { PackAsset } from "$lib/splice/types"
 
     // Single source of truth for the active view. The header, list, empty state
@@ -191,7 +191,7 @@
     }
 
     const selectOrPlaySample = (sampleAsset: (typeof shownSamples)[number]) => {
-        if (dawSync.connected) {
+        if (isDawTransportActive()) {
             globalAudio.selectSampleAsset(sampleAsset, false)
             return
         }
@@ -496,7 +496,7 @@
                     break
                 case " ":
                     e.preventDefault()
-                    globalAudio.togglePlay()
+                    toggleDawSyncedPlayback()
                     break
             }
         }}
@@ -509,7 +509,7 @@
                     {sampleAsset}
                     {selected}
                     playing={selected &&
-                        (dawSync.connected
+                        (isDawTransportActive()
                             ? dawSync.playing && dawSync.playbackEnabled
                             : !globalAudio.paused)}
                     collectionUuid={view.kind === "collection"

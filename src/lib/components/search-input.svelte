@@ -1,4 +1,6 @@
 <script lang="ts">
+    import { onDestroy } from "svelte"
+    import { normalizeSearchQuery } from "$lib/shared/search"
     import { querySplice, SoundsSearchAutocomplete } from "$lib/splice/api"
     import Search from "lucide-svelte/icons/search"
     import { Card } from "$lib/components/ui/card"
@@ -21,7 +23,7 @@
         inputRef?: HTMLInputElement
     } = $props()
 
-    let lastSubmittedValue: string
+    let lastSubmittedValue: string | undefined
     let lastSuggestionValue = $state("")
 
     let open = $state(false)
@@ -29,46 +31,73 @@
 
     let suggestions = $state<AutocompleteSuggestion[]>([])
 
-    let timer: NodeJS.Timeout
-    const debounce = (action: () => void, time: number = 200) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let suggestionGeneration = 0
+    const debounce = (action: () => void, time = 200) => {
         clearTimeout(timer)
-        timer = setTimeout(() => {
-            action()
-        }, time)
+        timer = setTimeout(action, time)
     }
 
     const submit = () => {
-        lastSubmittedValue = value
+        clearTimeout(timer)
+        lastSubmittedValue = normalizeSearchQuery(value)
         onsubmit()
     }
+
+    async function updateSuggestions(term: string, generation: number) {
+        if (!term) return
+        try {
+            const response = await querySplice(SoundsSearchAutocomplete, { term })
+            if (generation !== suggestionGeneration || term !== normalizeSearchQuery(value)) return
+            suggestions = (response as SoundsSearchAutocompleteResponse | null)
+                ?.data?.soundsSearchSuggestions?.results ?? []
+            lastSuggestionValue = term.toLowerCase()
+        } catch {
+            if (generation === suggestionGeneration) suggestions = []
+        }
+    }
+
+    function handleInput(text: string, composing = false) {
+        value = text
+        const generation = ++suggestionGeneration
+        clearTimeout(timer)
+        selectIndex = -1
+        suggestions = []
+        open = true
+        if (composing) return
+        const term = normalizeSearchQuery(text)
+        debounce(() => {
+            submit()
+            void updateSuggestions(term, generation)
+        })
+    }
+
+    onDestroy(() => {
+        clearTimeout(timer)
+        suggestionGeneration++
+    })
 </script>
 
 <div class={cn("w-[240px] flex-grow flex-shrink-0", className)}>
-    <button
+    <label
         class={cn(
             "glass-control flex items-center px-5 rounded-full w-full cursor-text gap-2 focus-within:ring-ring focus:ring-ring h-12 justify-between whitespace-nowrap py-2 text-sm focus-within:outline-none focus:outline-none focus-within:ring-1 focus:ring-1 disabled:cursor-not-allowed disabled:opacity-50",
             className
         )}
-        onmousedown={(e) => {
-            e.preventDefault()
-            inputRef?.focus()
-        }}
-        tabindex={-1}
-        onclick={() => inputRef?.focus()}
     >
         <Search class="mr-2 size-5 shrink-0 text-muted-foreground" />
         <input
+            aria-label="Search samples"
             bind:value
             bind:this={inputRef}
             placeholder="Search samples, packs, genres..."
             onfocus={() => (open = true)}
             onblur={() => (open = false)}
             onkeydown={(event) => {
+                if (event.isComposing) return
                 if (event.key === "Enter") {
                     open = false
-                    if (value !== lastSubmittedValue) {
-                        submit()
-                    }
+                    submit()
                     return
                 } else if (event.key === "Escape") {
                     open = false
@@ -87,8 +116,9 @@
                 }
                 if (event.key == "ArrowUp" || event.key == "ArrowDown") {
                     if (selectIndex >= 0 && selectIndex < suggestions.length) {
+                        suggestionGeneration++
                         value = suggestions[selectIndex].autocompleteTerm
-                        if (value !== lastSubmittedValue) {
+                        if (normalizeSearchQuery(value) !== lastSubmittedValue) {
                             debounce(submit)
                         }
                         open = true
@@ -98,25 +128,11 @@
                     }
                 }
             }}
-            oninput={() => {
-                selectIndex = -1
-                if (value !== lastSubmittedValue) {
-                    debounce(submit)
-                }
-                querySplice(SoundsSearchAutocomplete, { term: value }).then(
-                    (response) => {
-                        suggestions = (
-                            response as SoundsSearchAutocompleteResponse
-                        ).data.soundsSearchSuggestions.results
-                        lastSuggestionValue = value.trim().toLowerCase()
-                        inputRef.selectionStart = inputRef.selectionEnd =
-                            value.length
-                    }
-                )
-            }}
-            class="select-all placeholder:text-muted-foreground/80 flex h-10 w-full rounded-md bg-transparent py-3 outline-none disabled:cursor-not-allowed disabled:opacity-50 text-[15px]"
+            oninput={(event) => handleInput(event.currentTarget.value, event.isComposing)}
+            oncompositionend={(event) => handleInput(event.currentTarget.value)}
+            class="select-text placeholder:text-muted-foreground/80 flex h-10 w-full rounded-md bg-transparent py-3 outline-none disabled:cursor-not-allowed disabled:opacity-50 text-[15px]"
         />
-    </button>
+    </label>
     <div class="relative w-full">
         <div class="absolute top-2 z-20">
             <!-- TODO: Use a popover instead -->
@@ -138,7 +154,9 @@
                         size="sm"
                         tabindex={-1}
                         variant="ghost"
-                        onmousedown={() => {
+                        onmousedown={(event) => {
+                            event.preventDefault()
+                            suggestionGeneration++
                             value = suggestion.autocompleteTerm
                             open = false
                             submit()

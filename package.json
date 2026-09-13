@@ -1,11 +1,11 @@
 {
   "name": "splicerr",
-  "version": "1.15.2",
+  "version": "1.15.4",
   "description": "",
   "type": "module",
   "scripts": {
-    "dev": "vite dev",
-    "build": "vite build",
+    "dev": "node scripts/prepare-stretch.mjs && vite dev",
+    "build": "node scripts/prepare-stretch.mjs && vite build",
     "test:render-stress": "node --expose-gc scripts/stress-transpose-render.mjs",
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
@@ -27,6 +27,7 @@
     "mode-watcher": "^0.5.1",
     "node-wav": "^0.0.2",
     "pako": "^2.1.0",
+    "signalsmith-stretch": "1.3.2",
     "soundtouchjs": "^0.3.0",
     "svelte-inview": "^4.0.4"
   },

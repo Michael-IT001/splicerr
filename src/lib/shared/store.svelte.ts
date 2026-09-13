@@ -12,11 +12,15 @@ import type {
     TagSummaryEntry,
 } from "$lib/splice/types"
 import { globalAudio } from "./audio.svelte"
-import { loading } from "./loading.svelte"
+import { loading, beginSampleOperation, endSampleOperation } from "./loading.svelte"
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http"
 import { semitonesFor } from "./transpose.svelte"
 import { decodeAudioFromURL } from "./wav"
 import { renderAudioBufferToWav } from "$lib/shared/audio-render-worker-client"
+
+import { normalizeSearchQuery } from "./search"
+
+import { stretchProfileFor, renderProfileKey } from "./stretch-profile.svelte"
 
 export const DEFAULT_SORT = "relevance"
 export const PER_PAGE = 50
@@ -71,7 +75,7 @@ export const queryStore = $state({
 // The query identity is the part of the query that uniquely identifies the returned data
 // It is used to determine if the fetched data should replace the current data, be appended to it, or be ignored
 const queryIdentity = $derived({
-    query: queryStore.query,
+    query: normalizeSearchQuery(queryStore.query),
     sort: queryStore.sort,
     order: queryStore.order,
     random_seed: queryStore.random_seed,
@@ -170,70 +174,79 @@ function trimTransposedCache() {
     }
 }
 
-export const fetchAssets = () => {
+let latestFetch = 0
+
+export const fetchAssets = async () => {
     const identityBeforeFetch = JSON.stringify(queryIdentity)
-    if (identityBeforeFetch != currentQueryIdentity) {
+    const identity = JSON.parse(identityBeforeFetch)
+    const replacingQuery = identityBeforeFetch !== currentQueryIdentity
+    if (replacingQuery) {
+        queryStore.page = 1
         storeCallbacks.onbeforedataupdate?.()
     }
+    const page = queryStore.page
+    const request = ++latestFetch
+    const isCurrent = () => request === latestFetch &&
+        identityBeforeFetch === JSON.stringify(queryIdentity)
     loading.assets = true
-    querySplice(SamplesSearch, {
-        ...queryIdentity,
-        parent_asset_type: queryStore.parent_asset_uuid ? "pack" : null,
-        page: queryStore.page,
-        limit: PER_PAGE,
-    })
-        .then((response) => {
-            const searchResult = (response as SamplesSearchResponse).data
-                .assetsSearch
-            const identityAfterFetch = JSON.stringify(queryIdentity)
-            if (identityBeforeFetch == identityAfterFetch) {
-                if (identityBeforeFetch == currentQueryIdentity) {
-                    dataStore.sampleAssets.push(...searchResult.items)
-                    console.info("➕ Loaded more assets")
-                } else {
-                    // Free descrambled samples that are not in the new search result / currently selected
-                    for (const sampleAsset of dataStore.sampleAssets) {
-                        if (
-                            !searchResult.items.some(
-                                (other) => sampleAsset.uuid == other.uuid
-                            ) &&
-                            sampleAsset.uuid != globalAudio.currentAsset?.uuid
-                        ) {
-                            freeDescrambledSample(sampleAsset.uuid)
-                        }
-                    }
-                    // Prevent duplicates
-                    dataStore.sampleAssets = searchResult.items.filter(
-                        (asset) =>
-                            !dataStore.sampleAssets.some(
-                                (other) => other.uuid == asset.uuid
-                            )
-                    )
-                    currentQueryIdentity = identityAfterFetch
-                    queryStore.page = 1
-                    console.info("🔄️ Loaded new assets")
+    try {
+        const response = await querySplice(SamplesSearch, {
+            ...identity,
+            parent_asset_type: identity.parent_asset_uuid ? "pack" : null,
+            page,
+            limit: PER_PAGE,
+        })
+        if (!isCurrent()) return
+        const searchResult = (response as SamplesSearchResponse | null)?.data?.assetsSearch
+        if (!searchResult) throw new Error("Splice did not return search results")
+
+        const replace = replacingQuery || page === 1
+        const seen = new Set(replace ? [] : dataStore.sampleAssets.map((asset) => asset.uuid))
+        const incoming = searchResult.items.filter((asset) => {
+            if (seen.has(asset.uuid)) return false
+            seen.add(asset.uuid)
+            return true
+        })
+        if (replace) {
+            for (const asset of dataStore.sampleAssets) {
+                if (!seen.has(asset.uuid) && asset.uuid !== globalAudio.currentAsset?.uuid) {
+                    freeDescrambledSample(asset.uuid)
                 }
-                dataStore.total_records = searchResult.response_metadata.records
-
-                storeCallbacks.onbeforetagsupdate?.()
-                dataStore.tag_summary = searchResult.tag_summary
-
-                loading.assets = false
-                loading.beforeFirstLoad = false
-
-                loading.fetchError = null
-            } else {
-                console.info("🕜 Ignored stale assets")
             }
-        })
-        .catch((error: Error) => {
-            console.error("⚠️ Failed to fetch assets", error)
-            loading.fetchError = error
-            loading.assets = false
-        })
+            // Deduplicate INSIDE the new result, never against the previous query.
+            dataStore.sampleAssets = incoming
+        } else {
+            dataStore.sampleAssets.push(...incoming)
+        }
+        currentQueryIdentity = identityBeforeFetch
+        dataStore.total_records = searchResult.response_metadata.records
+        storeCallbacks.onbeforetagsupdate?.()
+        dataStore.tag_summary = searchResult.tag_summary
+        loading.beforeFirstLoad = false
+        loading.fetchError = null
+    } catch (error) {
+        if (!isCurrent()) return
+        loading.fetchError = error instanceof Error ? error : new Error(String(error))
+        // A failed next-page fetch must be retryable, not skip that page next time.
+        if (page > 1) queryStore.page = page - 1
+    } finally {
+        if (request === latestFetch) loading.assets = false
+    }
 }
 
-export async function getDescrambledSampleURL(sampleAsset: SampleAsset) {
+const previewDownloads = new Map<string, Promise<string>>()
+
+export function getDescrambledSampleURL(sampleAsset: SampleAsset): Promise<string> {
+    const existing = previewDownloads.get(sampleAsset.uuid)
+    if (existing) return existing
+    const pending = loadDescrambledSampleURL(sampleAsset).finally(() => {
+        previewDownloads.delete(sampleAsset.uuid)
+    })
+    previewDownloads.set(sampleAsset.uuid, pending)
+    return pending
+}
+
+async function loadDescrambledSampleURL(sampleAsset: SampleAsset) {
     const existingBlobURL = touchMapEntry(
         dataStore.descrambledSamples,
         sampleAsset.uuid
@@ -243,8 +256,7 @@ export async function getDescrambledSampleURL(sampleAsset: SampleAsset) {
         return existingBlobURL
     }
 
-    loading.samples.add(sampleAsset.uuid)
-    loading.samplesCount++
+    beginSampleOperation(sampleAsset.uuid)
 
     // A failing fetch/descramble must still clear the loading flag, otherwise the
     // sample stays stuck "loading" forever (endless spinner) and every later play
@@ -283,8 +295,7 @@ export async function getDescrambledSampleURL(sampleAsset: SampleAsset) {
 
         return blobURL
     } finally {
-        loading.samples.delete(sampleAsset.uuid)
-        loading.samplesCount--
+        endSampleOperation(sampleAsset.uuid)
     }
 }
 
@@ -298,8 +309,7 @@ export async function getDescrambledSampleBytes(
         }
     }
 
-    loading.samples.add(sampleAsset.uuid)
-    loading.samplesCount++
+    beginSampleOperation(sampleAsset.uuid)
 
     try {
         throwIfAborted()
@@ -325,8 +335,7 @@ export async function getDescrambledSampleBytes(
         throwIfAborted()
         return descrambleSample(data)
     } finally {
-        loading.samples.delete(sampleAsset.uuid)
-        loading.samplesCount--
+        endSampleOperation(sampleAsset.uuid)
     }
 }
 
@@ -353,25 +362,38 @@ export function freeDescrambledSample(uuid: string) {
  * Returns a blob URL of the sample pitch-shifted by `semitones`,
  * rendering and caching it on first use.
  */
-export async function getTransposedSampleURL(
-    sampleAsset: SampleAsset,
-    semitones: number
+const previewRenders = new Map<string, Promise<string>>()
+
+export function getTransposedSampleURL(sampleAsset: SampleAsset, semitones: number): Promise<string> {
+    const key = `${sampleAsset.uuid}:${semitones}:${renderProfileKey(sampleAsset)}`
+    const existing = previewRenders.get(key)
+    if (existing) return existing
+    const profile = stretchProfileFor(sampleAsset)
+    const pending = loadTransposedSampleURL(sampleAsset, semitones, key, profile).finally(() => {
+        previewRenders.delete(key)
+    })
+    previewRenders.set(key, pending)
+    return pending
+}
+
+async function loadTransposedSampleURL(
+    sampleAsset: SampleAsset, semitones: number, cacheKey: string,
+    profile: ReturnType<typeof stretchProfileFor>
 ) {
-    const cacheKey = `${sampleAsset.uuid}:${semitones}`
     const existing = touchMapEntry(dataStore.transposedSamples, cacheKey)
     if (existing) {
         console.info("✔️ Reusing transposed sample blob")
         return existing
     }
 
-    loading.samples.add(sampleAsset.uuid)
-    loading.samplesCount++
+    beginSampleOperation(sampleAsset.uuid)
 
     try {
         const descrambledURL = await getDescrambledSampleURL(sampleAsset)
         const buffer = await decodeAudioFromURL(descrambledURL)
         const { wavData } = await renderAudioBufferToWav(buffer, {
             semitones,
+            profile,
             tempoRatio: 1,
             trimStartSeconds: 0,
             maxDurationSeconds: null,
@@ -384,8 +406,7 @@ export async function getTransposedSampleURL(
         console.info(`🎚️ Created transposed sample blob (${semitones} st)`)
         return blobURL
     } finally {
-        loading.samples.delete(sampleAsset.uuid)
-        loading.samplesCount--
+        endSampleOperation(sampleAsset.uuid)
     }
 }
 

@@ -2,6 +2,7 @@ import { zipSync, type Zippable } from "fflate"
 import { save } from "@tauri-apps/plugin-dialog"
 import { writeFile } from "@tauri-apps/plugin-fs"
 import { findCollection, refreshCollectionUrls, collectionSamples } from "./collections.svelte"
+import { toast } from "./toasts.svelte"
 import { encodeSampleWav } from "./files.svelte"
 
 const sanitizeFileName = (name: string) =>
@@ -42,6 +43,7 @@ export async function exportCollectionToZip(
         await refreshCollectionUrls(colUuid)
 
         const entries: Zippable = {}
+        let skipped = 0
         for (const sample of samples) {
             try {
                 const wav = await encodeSampleWav(sample, 0)
@@ -49,12 +51,12 @@ export async function exportCollectionToZip(
                 // .wav, with colliding names de-duplicated.
                 const base = sample.name.split("/").pop() || "sample"
                 let name = sanitizeFileName(base).replace(/\.[^.]*$/, "") + ".wav"
+                const stem = name.replace(/\.wav$/, "")
                 let i = 1
-                while (name in entries) {
-                    name = name.replace(/\.wav$/, ` (${i++}).wav`)
-                }
+                while (name in entries) name = `${stem} (${i++}).wav`
                 entries[name] = wav
             } catch (e) {
+                skipped++
                 console.error("⚠️ Skipping sample in export:", sample.name, e)
             }
         }
@@ -65,6 +67,11 @@ export async function exportCollectionToZip(
 
         const zipped = zipSync(entries, { level: 0 })
         await writeFile(targetPath, zipped)
+        if (skipped) toast({
+            title: "Collection exported with missing samples",
+            description: `${skipped} sample(s) could not be downloaded or decoded.`,
+            variant: "error",
+        })
         console.log("📦 Exported collection to", targetPath)
         return targetPath
     } finally {

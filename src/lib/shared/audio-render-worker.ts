@@ -1,7 +1,11 @@
 import { SimpleFilter, SoundTouch, WebAudioBufferSource } from "soundtouchjs"
 
+import { spectralStretch } from "./spectral-stretch"
+import type { StretchProfile } from "./stretch-profile.svelte"
+
 type RenderRequest = {
     id: number
+    profile?: StretchProfile
     channels: Float32Array[]
     sampleRate: number
     semitones: number
@@ -138,6 +142,7 @@ function transformAudioBuffer(
         writeIndex += writable
     }
 
+    if (writeIndex < targetLength) throw new Error("Classic stretch ended before the audio tail was rendered")
     return output
 }
 
@@ -185,23 +190,56 @@ function encodeWav(channels: Float32Array[], sampleRate: number) {
     return new Uint8Array(buffer)
 }
 
-function renderToWav(request: RenderRequest) {
+async function renderToWav(request: RenderRequest) {
+    if (!Number.isFinite(request.tempoRatio) || request.tempoRatio < 0.125 || request.tempoRatio > 8 ||
+        !Number.isFinite(request.semitones) || Math.abs(request.semitones) > 48 ||
+        !Number.isFinite(request.sampleRate) || request.sampleRate < 8000 || request.sampleRate > 192000 ||
+        request.channels.length < 1 || request.channels.length > 2 ||
+        !Number.isFinite(request.trimStartSeconds) || request.trimStartSeconds < 0 ||
+        (request.maxDurationSeconds !== null && (!Number.isFinite(request.maxDurationSeconds) || request.maxDurationSeconds <= 0))) {
+        throw new Error("Unsupported audio render parameters")
+    }
     // Remove decoder delay in SOURCE time, before stretching. Trimming a fixed
     // 12 ms afterwards shifts the first beat by a different amount at each tempo.
     const sourceLength = Math.min(...request.channels.map((channel) => channel.length))
+    if (sourceLength / request.tempoRatio * request.channels.length > 64 * 1024 * 1024) {
+        throw new Error("Rendered audio exceeds the 256 MiB working-buffer limit")
+    }
     const trimStart = Math.min(sourceLength, Math.max(0,
         Math.round(request.trimStartSeconds * request.sampleRate)))
     const sourceFrames = request.maxDurationSeconds === null
         ? sourceLength - trimStart
         : Math.max(0, Math.round(request.maxDurationSeconds * request.tempoRatio * request.sampleRate))
     const sourceEnd = Math.min(sourceLength, trimStart + sourceFrames)
+    if (sourceEnd <= trimStart) throw new Error("Sample has no audio frames to render")
     const source = fromChannels(request.channels.map((channel) =>
         channel.subarray(trimStart, sourceEnd)), request.sampleRate)
-    const rendered = transformAudioBuffer(source, request.semitones, request.tempoRatio)
+    const unchanged = !request.semitones && Math.abs(request.tempoRatio - 1) < 0.000001
+    const rendered = unchanged ? source : request.profile === "classic"
+        ? transformAudioBuffer(source, request.semitones, request.tempoRatio)
+        : fromChannels(await spectralStretch(
+            Array.from({ length: source.numberOfChannels }, (_, c) => source.getChannelData(c)),
+            request.sampleRate, request.semitones, request.tempoRatio, request.profile === "drums"
+        ), request.sampleRate)
     const channels = Array.from(
         { length: rendered.numberOfChannels },
         (_, channel) => rendered.getChannelData(channel)
     )
+    // Avoid flat-topping newly generated peaks; preserve channel balance with
+    // one gain for the whole render (no pumping or independent channel limiting).
+    let peak = 1
+    for (const channel of channels) {
+        for (const sample of channel) {
+            if (!Number.isFinite(sample)) throw new Error("Audio renderer produced a non-finite sample")
+            peak = Math.max(peak, Math.abs(sample))
+        }
+    }
+    if (peak > 1) {
+        const gain = 0.999 / peak
+        for (const channel of channels) {
+            for (let i = 0; i < channel.length; i++) channel[i] *= gain
+        }
+    }
     const wavData = encodeWav(channels, rendered.sampleRate)
 
     return {
@@ -210,11 +248,11 @@ function renderToWav(request: RenderRequest) {
     }
 }
 
-self.onmessage = (event: MessageEvent<RenderRequest>) => {
+self.onmessage = async (event: MessageEvent<RenderRequest>) => {
     const request = event.data
 
     try {
-        const { wavData, durationSeconds } = renderToWav(request)
+        const { wavData, durationSeconds } = await renderToWav(request)
         const response: RenderResponse = {
             id: request.id,
             ok: true,

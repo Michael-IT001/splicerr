@@ -26,6 +26,17 @@
     import { invoke } from "@tauri-apps/api/core"
     import { revealItemInDir } from "@tauri-apps/plugin-opener"
 
+    import { clearTransposedCache } from "$lib/shared/store.svelte"
+    import { globalAudio } from "$lib/shared/audio.svelte"
+    import { dawSync, notifyDawTempoChanged } from "$lib/shared/daw-sync.svelte"
+
+    function updateStretchMode() {
+        void saveConfig()
+        clearTransposedCache()
+        if (dawSync.connected) notifyDawTempoChanged()
+        if (!dawSync.connected || !dawSync.playing) void globalAudio.reloadCurrent()
+    }
+
     let flashbangAudio = $state<HTMLAudioElement>(null!)
     let installingBridge = $state(false)
     let uninstallingBridge = $state(false)
@@ -78,7 +89,7 @@
 </script>
 
 <Dialog.Root bind:open={settingsDialog.open}>
-    <Dialog.Content>
+    <Dialog.Content class="max-h-[90vh] overflow-y-auto">
         <Dialog.Header>
             <Dialog.Title>Settings</Dialog.Title>
         </Dialog.Header>
@@ -171,9 +182,23 @@
                 </div>
             </div>
             <div class="flex flex-col gap-2">
+                <Label for="stretchMode">Time stretching</Label>
+                <select id="stretchMode" class="glass-control rounded-md border bg-background px-3 py-2 text-sm"
+                    bind:value={config.stretch_mode} onchange={updateStretchMode}>
+                    <option value="auto">Auto — use sample tags</option>
+                    <option value="drums">Drums — shorter transient windows</option>
+                    <option value="smooth">Smooth — melodic / mixed audio</option>
+                    <option value="classic">Classic — previous SoundTouch engine</option>
+                </select>
+                <p class="text-muted-foreground text-sm">
+                    Applies to rendered audio, DAW bridge and pitched exports.
+                    Try Drums for percussion loops or Classic to compare with the previous engine.
+                </p>
+            </div>
+            <div class="flex flex-col gap-2">
                 <Label for="mp3DelayToggle">MP3 Delay Correction</Label>
                 <p class="text-muted-foreground text-sm">
-                    Cut 12ms from the start of MP3 files to correct for encoder delay.
+                    Remove up to 12ms of excess MP3 padding, preserving the start when the decoder has already removed the delay.
                 </p>
                 <div class="flex items-center gap-2">
                     <Switch

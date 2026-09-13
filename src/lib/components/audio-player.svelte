@@ -24,6 +24,7 @@
     import TransposeDialog from "$lib/components/transpose-dialog.svelte"
     import {
         dawSync,
+        isDawTransportActive,
         toggleDawSyncedPlayback,
         notifyDawTempoChanged,
     } from "$lib/shared/daw-sync.svelte"
@@ -85,10 +86,10 @@
               : `Connected: ${dawSync.bpm?.toFixed(2) ?? "--"} BPM, bar ${dawSync.barNumber}`
     )
     const progressCurrentTime = $derived(
-        dawSync.connected ? dawSync.visualCurrentTime : globalAudio.currentTime
+        isDawTransportActive() ? dawSync.visualCurrentTime : globalAudio.currentTime
     )
     const progressDuration = $derived(
-        dawSync.connected
+        isDawTransportActive()
             ? dawSync.visualDuration || 0
             : globalAudio.duration || 0
     )
@@ -96,11 +97,11 @@
         progressDuration > 0 ? progressCurrentTime / progressDuration : 0
     )
     const playbackPaused = $derived(
-        dawSync.connected ? !dawSync.playbackEnabled : globalAudio.paused
+        isDawTransportActive() ? !dawSync.playbackEnabled : globalAudio.paused
     )
 
     function handleProgressInput(event: Event) {
-        if (dawSync.connected) return
+        if (isDawTransportActive()) return
         globalAudio.currentTime = Number((event.currentTarget as HTMLInputElement).value)
     }
 </script>
@@ -142,7 +143,7 @@
         value={progressCurrentTime}
         oninput={handleProgressInput}
         onclick={() => {
-            if (!dawSync.connected) globalAudio.ref.play()
+            if (!isDawTransportActive()) globalAudio.ref.play()
         }}
     />
     <div class="flex min-h-0 flex-1 items-center justify-between py-2.5 px-5 gap-5">

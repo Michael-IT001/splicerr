@@ -17,3 +17,6 @@ vite.config.ts.timestamp-*
 
 # Local app and plugin delivery bundles
 /release
+
+# Generated offline WASM adapter; recreated from the pinned npm package
+/src/lib/shared/generated

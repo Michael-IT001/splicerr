@@ -1,3 +1,4 @@
+import { renderProfileKey } from "./stretch-profile.svelte"
 import { startDrag } from "@crabnebula/tauri-plugin-drag"
 import { join, appCacheDir } from "@tauri-apps/api/path"
 import { exists, create, mkdir, readFile } from "@tauri-apps/plugin-fs"
@@ -5,7 +6,7 @@ import { saveDawStretchedSample, saveSample, savePackImage } from "./files.svelt
 import { tempoMultiplierFor } from "./sample-tempo.svelte"
 import { config } from "./config.svelte"
 import { semitonesFor } from "./transpose.svelte"
-import { loading } from "./loading.svelte"
+import { loading, beginSampleOperation, endSampleOperation } from "./loading.svelte"
 import type { SampleAsset, PackAsset } from "$lib/splice/types"
 
 async function createDragIcon(
@@ -64,15 +65,22 @@ async function createInvisibleIcon(): Promise<string> {
 async function resizeImageToCorner(
     imageBuffer: ArrayBuffer
 ): Promise<Uint8Array> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
         const blob = new Blob([imageBuffer])
         const img = new Image()
+        const objectUrl = URL.createObjectURL(blob)
         const iconSize = 64
+        img.onerror = () => {
+            URL.revokeObjectURL(objectUrl)
+            reject(new Error("Unable to decode drag icon"))
+        }
         img.onload = () => {
+            URL.revokeObjectURL(objectUrl)
             const canvasWidth = iconSize * 2
             const canvasHeight = iconSize * 2.5
             const canvas = document.createElement("canvas")
-            const ctx = canvas.getContext("2d")!
+            const ctx = canvas.getContext("2d")
+            if (!ctx) { reject(new Error("Canvas unavailable")); return }
 
             canvas.width = canvasWidth
             canvas.height = canvasHeight
@@ -87,12 +95,13 @@ async function resizeImageToCorner(
             ctx.drawImage(img, x, y, iconSize, iconSize)
 
             canvas.toBlob((blob) => {
-                blob!.arrayBuffer().then((buffer) => {
+                if (!blob) { reject(new Error("Unable to encode drag icon")); return }
+                blob.arrayBuffer().then((buffer) => {
                     resolve(new Uint8Array(buffer))
-                })
+                }, reject)
             }, "image/png")
         }
-        img.src = URL.createObjectURL(blob)
+        img.src = objectUrl
     })
 }
 
@@ -104,7 +113,7 @@ type DragData = { path: string; iconPath: string }
 const dragCache = new Map<string, DragData>()
 const inFlight = new Map<string, Promise<DragData | null>>()
 
-const cacheKey = (s: SampleAsset) => `${s.uuid}:${semitonesFor(s)}`
+const cacheKey = (s: SampleAsset) => `${s.uuid}:${semitonesFor(s)}:${renderProfileKey(s)}`
 const dawCacheKey = (s: SampleAsset, bpm: number) =>
     `${cacheKey(s)}:daw-grid-v3:${bpm.toFixed(2)}:${tempoMultiplierFor(s)}:${config.cut_mp3_delay}`
 
@@ -131,8 +140,7 @@ export function prefetchSampleDrag(sampleAsset: SampleAsset): Promise<DragData |
     if (existing) return existing
 
     const p = (async () => {
-        loading.samples.add(sampleAsset.uuid)
-        loading.samplesCount++
+        beginSampleOperation(sampleAsset.uuid)
         try {
             const path = await saveSample(sampleAsset)
             const iconPath = await dragIconForSample(sampleAsset)
@@ -144,8 +152,7 @@ export function prefetchSampleDrag(sampleAsset: SampleAsset): Promise<DragData |
             console.error("⚠️ Failed preparing sample for drag", e)
             return null
         } finally {
-            loading.samples.delete(sampleAsset.uuid)
-            loading.samplesCount--
+            endSampleOperation(sampleAsset.uuid)
             inFlight.delete(key)
         }
     })()
@@ -164,8 +171,7 @@ export function prefetchDawSampleDrag(
     if (existing) return existing
 
     const p = (async () => {
-        loading.samples.add(sampleAsset.uuid)
-        loading.samplesCount++
+        beginSampleOperation(sampleAsset.uuid)
         try {
             const path = await saveDawStretchedSample(sampleAsset, dawBpm)
             const iconPath = await dragIconForSample(sampleAsset)
@@ -176,8 +182,7 @@ export function prefetchDawSampleDrag(
             console.error("⚠️ Failed preparing DAW-stretched sample for drag", e)
             return null
         } finally {
-            loading.samples.delete(sampleAsset.uuid)
-            loading.samplesCount--
+            endSampleOperation(sampleAsset.uuid)
             inFlight.delete(key)
         }
     })()

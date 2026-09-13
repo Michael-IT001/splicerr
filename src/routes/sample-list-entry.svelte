@@ -18,6 +18,7 @@
     import { handleSampleDrag, prefetchSampleDrag } from "$lib/shared/drag.svelte"
     import {
         dawSync,
+        isDawTransportActive,
         setDawSyncedPlaybackEnabled,
         toggleDawSyncedPlayback,
     } from "$lib/shared/daw-sync.svelte"
@@ -85,7 +86,7 @@
     const waveformProgress = $derived.by(() => {
         if (!selected) return 0
 
-        if (dawSync.connected) {
+        if (isDawTransportActive()) {
             const progress =
                 dawSync.visualDuration > 0
                     ? dawSync.visualCurrentTime / dawSync.visualDuration
@@ -132,7 +133,7 @@
         size="icon-lg"
         onmousedown={(event) => event.stopPropagation()}
         onclick={() => {
-            if (dawSync.connected) {
+            if (isDawTransportActive()) {
                 if (selected) {
                     toggleDawSyncedPlayback()
                 } else {
@@ -206,7 +207,7 @@
         src={sampleAsset.files[1].url}
         progress={waveformProgress}
         onseek={(progress) => {
-            if (dawSync.connected) {
+            if (isDawTransportActive()) {
                 globalAudio.selectSampleAsset(sampleAsset, false)
                 return
             }

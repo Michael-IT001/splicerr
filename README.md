@@ -64,3 +64,17 @@ files in the repository; replacing them updates the icon in subsequent releases.
 ---
 
 [![forthebadge](https://forthebadge.com/images/badges/contains-17-coffee-cups.svg)](https://forthebadge.com) [![forthebadge](https://forthebadge.com/images/badges/made-with-out-pants.svg)](https://forthebadge.com) [![forthebadge](https://forthebadge.com/images/badges/works-on-my-machine.svg)](https://forthebadge.com)
+
+### Offline audio rendering
+
+Settings → Time stretching selects Auto (percussion tags), Drums, Smooth or
+Classic. The first three use bundled Signalsmith Stretch; Classic keeps the
+previous SoundTouch renderer. This applies to bridge WAVs, transposed previews
+and processed exports. Untransposed local preview uses browser playback rate.
+
+`pnpm dev` and `pnpm build` run `scripts/prepare-stretch.mjs`, which exposes the
+unchanged Emscripten factory from the pinned `signalsmith-stretch@1.3.2` package
+for the offline render worker. Its source digest is checked before generation;
+review the adapter when updating the dependency. Generated files are ignored.
+The embedded WASM requires `wasm-unsafe-eval` in the app CSP; it needs no network
+access at runtime. The MIT notice ships in `static/licenses/signalsmith-stretch.txt`.

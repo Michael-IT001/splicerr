@@ -3,7 +3,6 @@ import {
     exists,
     BaseDirectory,
     readTextFile,
-    create,
     writeTextFile,
     mkdir,
     stat,
@@ -11,6 +10,8 @@ import {
 import { resetMode, setMode } from "mode-watcher"
 
 const CONFIG_FILE_NAME = "config.json"
+
+export type StretchMode = "auto" | "drums" | "smooth" | "classic"
 
 export type UITheme = "system" | "light" | "dark" | "dre4moff"
 
@@ -39,6 +40,7 @@ const DEFAULT_CONFIG = {
     ui_scale: 1,
     cut_mp3_delay: true,
     repeat_audio: true,
+    stretch_mode: "auto" as StretchMode,
     transpose: { ...DEFAULT_TRANSPOSE } as TransposeConfig,
 }
 
@@ -86,6 +88,7 @@ export async function loadConfig() {
         const transpose = { ...DEFAULT_TRANSPOSE, ...(parsed.transpose ?? {}) }
         Object.assign(config, parsed)
         config.transpose = transpose
+        if (!["auto", "drums", "smooth", "classic"].includes(config.stretch_mode)) config.stretch_mode = "auto"
         console.log("📂 Config loaded")
     }
 
@@ -97,22 +100,19 @@ export async function loadConfig() {
     await validateSamplesDir()
 }
 
-export async function saveConfig() {
-    await validateSamplesDir()
+let configWrite: Promise<void> = Promise.resolve()
 
-    const appConfig = await appConfigDir()
-    if (!(await exists(appConfig))) await mkdir(appConfig)
-
-    if (
-        !(await exists(CONFIG_FILE_NAME, { baseDir: BaseDirectory.AppConfig }))
-    ) {
-        await create(CONFIG_FILE_NAME, { baseDir: BaseDirectory.AppConfig })
-    }
-
-    await writeTextFile(CONFIG_FILE_NAME, JSON.stringify(config), {
-        baseDir: BaseDirectory.AppConfig,
+export function saveConfig() {
+    const snapshot = JSON.stringify(config)
+    // Serialize writes so quick slider/setting changes cannot leave older data
+    // on disk after newer data. A failed write does not poison future saves.
+    configWrite = configWrite.catch(() => {}).then(async () => {
+        await validateSamplesDir()
+        const directory = await appConfigDir()
+        await mkdir(directory, { recursive: true })
+        await writeTextFile(CONFIG_FILE_NAME, snapshot, { baseDir: BaseDirectory.AppConfig })
     })
-    console.log("💾 Config saved")
+    return configWrite
 }
 
 export function updateTheme() {

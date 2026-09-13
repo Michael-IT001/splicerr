@@ -8,6 +8,8 @@ import { semitonesFor } from "$lib/shared/transpose.svelte"
 import { config } from "./config.svelte"
 import { effectiveSampleBpm, isOneShotSample, tempoMultiplierFor } from "./sample-tempo.svelte"
 
+import { renderProfileKey } from "./stretch-profile.svelte"
+
 const MIN_PLAYBACK_RATE = 0.25
 const MAX_PLAYBACK_RATE = 4
 const PHRASE_LENGTH_BARS = 4
@@ -200,7 +202,7 @@ function isOneShotAsset(asset: SampleAsset | null = globalAudio.currentAsset) {
 }
 
 function pluginSampleKey(asset: SampleAsset, dawBpm: number) {
-    return `${asset.uuid}:grid-v3:${dawBpm.toFixed(2)}:${semitonesFor(asset)}:${asset.duration}:${tempoMultiplierFor(asset)}:${config.cut_mp3_delay}`
+    return `${asset.uuid}:${renderProfileKey(asset)}:${dawBpm.toFixed(2)}:${semitonesFor(asset)}:${asset.duration}:${tempoMultiplierFor(asset)}:${config.cut_mp3_delay}`
 }
 
 function renderedDurationSeconds() {
@@ -391,19 +393,20 @@ async function syncPluginSample(immediate = false) {
             renderedBpm: dawBpm,
         })
         await sendBridgePlaybackEnabled(bridgePlaybackEnabled)
-        loadedPluginSampleKey = key
+        if (!shouldCancel()) loadedPluginSampleKey = key
     } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return
-        dawSync.lastError = String(err)
-        loadedPluginSampleKey = null
-    } finally {
-        if (loadingPluginSampleKey === key) {
-            loadingPluginSampleKey = null
+        if (generation === sampleLoadGeneration) {
+            dawSync.lastError = String(err)
+            loadedPluginSampleKey = null
         }
-        if (sampleLoadAbortController === abortController) {
+    } finally {
+        const ownsLoad = sampleLoadAbortController === abortController
+        if (ownsLoad) {
+            loadingPluginSampleKey = null
             sampleLoadAbortController = null
         }
-        if (retryPluginSampleAfterRender) {
+        if (ownsLoad && retryPluginSampleAfterRender) {
             retryPluginSampleAfterRender = false
             window.queueMicrotask(() => void syncPluginSample())
         }
@@ -423,9 +426,18 @@ async function sendBridgePlaybackEnabled(enabled: boolean) {
     }
 }
 
+export function isDawTransportActive() {
+    return dawSync.connected && dawSync.playing
+}
+
 export function toggleDawSyncedPlayback() {
-    if (!dawSync.connected) {
-        globalAudio.togglePlay()
+    if (!isDawTransportActive()) {
+        if (!globalAudio.currentAsset) return
+        if (globalAudio.paused) {
+            void globalAudio.playSampleAsset(globalAudio.currentAsset, globalAudio.currentTime)
+        } else {
+            globalAudio.ref.pause()
+        }
         return
     }
 
@@ -559,7 +571,7 @@ function correctPhaseDrift() {
 }
 
 function applyTransportSync() {
-    if (!globalAudio.ref || !globalAudio.currentAsset) return
+    if (!isDawTransportActive() || !globalAudio.ref || !globalAudio.currentAsset) return
 
     if (!bridgePlaybackEnabled) {
         if (!globalAudio.paused || globalAudio.currentTime !== 0) {
@@ -660,9 +672,20 @@ function handlePacket(payload: unknown) {
         (ppqDelta < -0.25 || ppqDelta > Math.max(4, dawSync.beatsPerBar * 2))
 
     const previousAudioPort = dawSync.audioPort
+    const wasPlaying = isDawTransportActive()
     dawSync.connected = true
-    applyAppDawMute(true)
     dawSync.playing = playing
+    // Only DAW playback owns the audio output. A stopped bridge still provides BPM.
+    if (wasPlaying !== playing) {
+        clearScheduledStart()
+        syncedAssetUuid = null
+        lastOneShotBarIndex = null
+        if (wasPlaying && globalAudio.ref) {
+            globalAudio.ref.pause()
+            globalAudio.ref.currentTime = 0
+        }
+    }
+    applyAppDawMute(playing)
     dawSync.bpm = bpm
     dawSync.ppqPosition = ppqPosition
     dawSync.packetAgeMs = ageMs
