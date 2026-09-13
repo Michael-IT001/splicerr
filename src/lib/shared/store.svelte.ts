@@ -82,7 +82,7 @@ const queryIdentity = $derived({
     parent_asset_uuid: queryStore.parent_asset_uuid,
     tags: dataStore.tags,
     asset_category_slug: queryStore.asset_category_slug,
-    bpm: queryStore.bpm?.toString(),
+    bpm: queryStore.bpm?.trim() || null,
     min_bpm: queryStore.min_bpm,
     max_bpm: queryStore.max_bpm,
     key: queryStore.key,

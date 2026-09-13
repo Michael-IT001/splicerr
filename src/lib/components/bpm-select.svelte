@@ -51,7 +51,9 @@
         }
     }
 
-    const handleInput = () => {
+    const handleInput = (event: Event) => {
+        // The input handler runs before Svelte updates bind:value.
+        inputText = (event.currentTarget as HTMLInputElement).value
         isKeyboardInput = true
         tick().then(() => {
             isKeyboardInput = false
@@ -59,6 +61,13 @@
         const cleaned = inputText.replace(/[^\d\s-]/g, "").trimStart()
         const unchanged = cleaned === inputText
         inputText = cleaned
+        if (!cleaned.trim()) {
+            bpm = null
+            min_bpm = null
+            max_bpm = null
+            debounce(onsubmit)
+            return
+        }
         if (unchanged) {
             const matches =
                 Array.from(
