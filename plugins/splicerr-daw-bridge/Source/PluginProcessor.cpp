@@ -268,7 +268,9 @@ void SplicerrBridgeAudioProcessor::handleSamplePacket(const char* data, int byte
     const auto oneShot = static_cast<bool>(object->getProperty("oneShot"));
     const auto durationMs = static_cast<double>(object->getProperty("durationMs"));
 
-    loadSampleFromPath(path, uuid, oneShot, durationMs);
+    const auto sourceBpm = static_cast<double>(object->getProperty("sourceBpm"));
+    const auto renderedBpm = static_cast<double>(object->getProperty("renderedBpm"));
+    loadSampleFromPath(path, uuid, oneShot, durationMs, sourceBpm, renderedBpm);
 }
 
 void SplicerrBridgeAudioProcessor::handleControlPacket(const char* data, int bytes)
@@ -293,7 +295,9 @@ void SplicerrBridgeAudioProcessor::handleControlPacket(const char* data, int byt
 void SplicerrBridgeAudioProcessor::loadSampleFromPath(const juce::String& path,
                                                       const juce::String& uuid,
                                                       bool oneShot,
-                                                      double durationMs)
+                                                      double durationMs,
+                                                      double sourceBpm,
+                                                      double renderedBpm)
 {
     const juce::File file(path);
     std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
@@ -320,12 +324,23 @@ void SplicerrBridgeAudioProcessor::loadSampleFromPath(const juce::String& path,
     sample->oneShot = oneShot;
     sample->uuid = uuid;
     sample->durationMs = durationMs;
+    // Musical length comes from source metadata, not MP3 padding or WAV rounding.
+    const auto metadataBeats = durationMs * sourceBpm / 60000.0;
+    sample->lengthBeats = std::isfinite(metadataBeats) && metadataBeats > 0.0
+        ? metadataBeats
+        : (static_cast<double>(frames) / sample->sampleRate) * renderedBpm / 60.0;
+    // Metadata durations are rounded to milliseconds; recover exact grid lengths
+    // only when the discrepancy is smaller than that rounding uncertainty.
+    const auto gridBeats = std::round(sample->lengthBeats * 16.0) / 16.0;
+    if (gridBeats > 0.0 && std::abs(gridBeats - sample->lengthBeats) <= sourceBpm / 60000.0)
+        sample->lengthBeats = gridBeats;
 
     reader->read(&sample->buffer, 0, frames, 0, true, true);
 
     {
         std::lock_guard<std::mutex> lock(sampleMutex);
         loadedSample = sample;
+        sampleRevision.fetch_add(1);
     }
 
     sampleLoaded.store(true);
@@ -333,7 +348,6 @@ void SplicerrBridgeAudioProcessor::loadSampleFromPath(const juce::String& path,
     samplePositionSeconds.store(0.0);
     sampleActive.store(false);
     lastSampleLoadMs.store(static_cast<int64_t>(juce::Time::getMillisecondCounter()));
-    sampleRevision.fetch_add(1);
     sendSnapshot(true);
 }
 
@@ -374,9 +388,11 @@ template <typename FloatType>
 void SplicerrBridgeAudioProcessor::renderLoadedSample(juce::AudioBuffer<FloatType>& buffer)
 {
     std::shared_ptr<const LoadedSample> sample;
+    int64_t revision;
     {
         std::lock_guard<std::mutex> lock(sampleMutex);
         sample = loadedSample;
+        revision = sampleRevision.load();
     }
 
     if (sample == nullptr || sample->buffer.getNumSamples() <= 0)
@@ -393,7 +409,6 @@ void SplicerrBridgeAudioProcessor::renderLoadedSample(juce::AudioBuffer<FloatTyp
     if (outputChannels <= 0 || outputFrames <= 0 || hostRate <= 0.0 || bpm <= 0.0)
         return;
 
-    const auto revision = sampleRevision.load();
     if (renderedSampleRevision != revision)
     {
         renderedSampleRevision = revision;
@@ -518,16 +533,17 @@ void SplicerrBridgeAudioProcessor::renderLoadedSample(juce::AudioBuffer<FloatTyp
         return;
     }
 
+    const auto lengthBeats = std::isfinite(sample->lengthBeats) && sample->lengthBeats > 0.0
+        ? sample->lengthBeats
+        : (sample->buffer.getNumSamples() / sample->sampleRate) * bpm / 60.0;
+    const auto framesPerBeat = sample->buffer.getNumSamples() / lengthBeats;
+    // Resolve the phase from the host on EVERY callback. Sample switches, seeks,
+    // loop wraps and transport restarts all use the same project-grid origin.
+    loopReadPosition = positiveModulo(ppqStart, lengthBeats) * framesPerBeat;
+    const auto loopStep = beatStep * framesPerBeat;
+
     for (auto frame = 0; frame < outputFrames; ++frame)
     {
-        if (! std::isfinite(lastRenderedPpq) && frame == 0)
-        {
-            const auto projectSeconds = ppqStart * (60.0 / bpm);
-            const auto sampleSeconds = sample->buffer.getNumSamples() / sample->sampleRate;
-            loopReadPosition = positiveModulo(projectSeconds, sampleSeconds) * sample->sampleRate;
-            samplePositionSeconds.store(loopReadPosition / sample->sampleRate);
-        }
-
         const auto left = readBufferAt<FloatType>(sample->buffer, 0, loopReadPosition);
         const auto right = readBufferAt<FloatType>(sample->buffer,
                                                    sample->buffer.getNumChannels() > 1 ? 1 : 0,
@@ -538,7 +554,7 @@ void SplicerrBridgeAudioProcessor::renderLoadedSample(juce::AudioBuffer<FloatTyp
             buffer.addSample(1, frame, right);
 
         loopReadPosition = positiveModulo(
-            loopReadPosition + sourceStep,
+            loopReadPosition + loopStep,
             static_cast<double>(sample->buffer.getNumSamples()));
     }
 

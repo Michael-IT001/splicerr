@@ -61,7 +61,9 @@ private:
     void loadSampleFromPath(const juce::String& path,
                             const juce::String& uuid,
                             bool oneShot,
-                            double durationMs);
+                            double durationMs,
+                            double sourceBpm,
+                            double renderedBpm);
 
     template <typename FloatType>
     void mixStreamedAudio(juce::AudioBuffer<FloatType>& buffer);
@@ -76,6 +78,7 @@ private:
         bool oneShot = false;
         juce::String uuid;
         double durationMs = 0.0;
+        double lengthBeats = 0.0;
     };
 
     static constexpr int udpPort = 37651;

@@ -1,6 +1,6 @@
 import type { SampleAsset } from "$lib/splice/types"
-import { join, sep } from "@tauri-apps/api/path"
-import { exists, create, mkdir } from "@tauri-apps/plugin-fs"
+import { join, dirname } from "@tauri-apps/api/path"
+import { exists, create, mkdir, rename, remove } from "@tauri-apps/plugin-fs"
 import {
     getDescrambledSampleBytes,
     getDescrambledSampleURL,
@@ -15,6 +15,8 @@ import {
     decodeAudioFromURL,
 } from "$lib/shared/wav"
 import { renderAudioBufferToWav } from "$lib/shared/audio-render-worker-client"
+
+import { effectiveSampleBpm, isOneShotSample, tempoMultiplierFor } from "./sample-tempo.svelte"
 
 export type DawStretchedSample = {
     path: string
@@ -44,37 +46,40 @@ const sampleAssetPath = (sampleAsset: SampleAsset, suffix = "") =>
     )
 
 async function ensureFileDirectoryExists(filePath: string) {
-    const separator = sep()
-    const dirs = filePath.split(separator).slice(0, -1) // Remove the filename
-    let currentPath = ""
-
-    for (const dir of dirs) {
-        currentPath += dir + separator
-        if (!(await exists(currentPath))) {
-            await mkdir(currentPath)
-        }
-    }
+    await mkdir(await dirname(filePath), { recursive: true })
 }
 
-function nextFrame() {
-    return new Promise<void>((resolve) => {
-        window.requestAnimationFrame(() => resolve())
-    })
+function yieldToEventLoop() {
+    // Rendering/saving must also progress when the app window is hidden.
+    return new Promise<void>((resolve) => window.setTimeout(resolve, 0))
 }
 
 async function writeFileChunked(filePath: string, data: Uint8Array) {
     await ensureFileDirectoryExists(filePath)
-
-    const file = await create(filePath)
-    const chunkSize = 1024 * 1024
-
+    const temporaryPath = `${filePath}.${crypto.randomUUID()}.tmp`
+    let published = false
     try {
-        for (let offset = 0; offset < data.byteLength; offset += chunkSize) {
-            await file.write(data.subarray(offset, offset + chunkSize))
-            await nextFrame()
+        const file = await create(temporaryPath)
+        try {
+            const chunkSize = 1024 * 1024
+            for (let offset = 0; offset < data.byteLength; offset += chunkSize) {
+                const chunk = data.subarray(offset, offset + chunkSize)
+                let written = 0
+                while (written < chunk.byteLength) {
+                    const count = await file.write(chunk.subarray(written))
+                    if (count <= 0) throw new Error("Sample write made no progress")
+                    written += count
+                }
+                await yieldToEventLoop()
+            }
+        } finally {
+            await file.close()
         }
+        // Publish only a complete WAV, so another render/drag cannot read half a file.
+        await rename(temporaryPath, filePath)
+        published = true
     } finally {
-        await file.close()
+        if (!published) await remove(temporaryPath).catch(() => {})
     }
 }
 
@@ -217,13 +222,13 @@ export async function saveDawStretchedSampleInfo(
     options: EncodeOptions = {}
 ): Promise<DawStretchedSample> {
     const semitones = semitonesFor(sampleAsset)
-    const sourceBpm = sampleAsset.bpm
-    const oneShot = sampleAsset.duration <= 3000
+    const sourceBpm = effectiveSampleBpm(sampleAsset)
+    const oneShot = isOneShotSample(sampleAsset)
     const tempoRatio =
         !oneShot && sourceBpm && sourceBpm > 0 && dawBpm > 0
-            ? dawBpm / sourceBpm
-            : 1
-    const suffix = `${transposeSuffix(semitones)}_daw_full_${Math.round(dawBpm)}bpm`
+            ? Number(dawBpm.toFixed(2)) / sourceBpm
+            : tempoMultiplierFor(sampleAsset)
+    const suffix = `${transposeSuffix(semitones)}_daw_grid_v3_${dawBpm.toFixed(2)}bpm_${tempoMultiplierFor(sampleAsset)}x_${config.cut_mp3_delay ? "cut" : "raw"}`
     const absolutePath = await absoluteSamplePath(sampleAsset, suffix)
 
     if (!absolutePath) {
@@ -248,7 +253,7 @@ export async function saveDawStretchedSampleInfo(
         sampleAsset,
         semitones,
         tempoRatio,
-        false,
+        true,
         {
             ...options,
             releaseSourceAfterRender: true,

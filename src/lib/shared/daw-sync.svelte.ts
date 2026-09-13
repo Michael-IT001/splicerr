@@ -4,7 +4,9 @@ import type { SampleAsset } from "$lib/splice/types"
 import { globalAudio } from "$lib/shared/audio.svelte"
 import { saveDawStretchedSampleInfo } from "$lib/shared/files.svelte"
 import { semitonesFor } from "$lib/shared/transpose.svelte"
-import { cancelAudioRenderWorker } from "$lib/shared/audio-render-worker-client"
+
+import { config } from "./config.svelte"
+import { effectiveSampleBpm, isOneShotSample, tempoMultiplierFor } from "./sample-tempo.svelte"
 
 const MIN_PLAYBACK_RATE = 0.25
 const MAX_PLAYBACK_RATE = 4
@@ -12,7 +14,6 @@ const PHRASE_LENGTH_BARS = 4
 const MAX_PACKET_AGE_MS = 250
 const SAMPLE_OUTPUT_LATENCY_COMPENSATION_SECONDS = 0.045
 const PHASE_CORRECTION_THRESHOLD_SECONDS = 0.04
-const ONE_SHOT_MAX_DURATION_MS = 3000
 const BAR_START_TRIGGER_WINDOW_BEATS = 0.08
 
 type DawSyncPacket = {
@@ -134,9 +135,10 @@ function setPreservesPitch(audio: HTMLAudioElement) {
 function applyTempoSync() {
     if (!globalAudio.ref) return
 
-    const sampleBpm = globalAudio.currentAsset?.bpm
-    if (!dawSync.bpm || !sampleBpm || sampleBpm <= 0) {
-        globalAudio.ref.playbackRate = 1
+    const sampleBpm = effectiveSampleBpm(globalAudio.currentAsset)
+    if (isOneShotAsset() || !dawSync.bpm || !sampleBpm || sampleBpm <= 0) {
+        setPreservesPitch(globalAudio.ref)
+        globalAudio.ref.playbackRate = tempoMultiplierFor(globalAudio.currentAsset)
         return
     }
 
@@ -194,12 +196,11 @@ function updateBarPosition() {
 }
 
 function isOneShotAsset(asset: SampleAsset | null = globalAudio.currentAsset) {
-    if (!asset) return false
-    return asset.duration <= ONE_SHOT_MAX_DURATION_MS
+    return isOneShotSample(asset)
 }
 
 function pluginSampleKey(asset: SampleAsset, dawBpm: number) {
-    return `${asset.uuid}:full:${Math.round(dawBpm * 100)}:${semitonesFor(asset)}:${asset.duration}`
+    return `${asset.uuid}:grid-v3:${dawBpm.toFixed(2)}:${semitonesFor(asset)}:${asset.duration}:${tempoMultiplierFor(asset)}:${config.cut_mp3_delay}`
 }
 
 function renderedDurationSeconds() {
@@ -217,9 +218,9 @@ function renderedDurationSeconds() {
         : 0
 
     if (!asset || duration <= 0) return 0
-    if (isOneShotAsset(asset)) return duration
+    if (isOneShotAsset(asset)) return duration / tempoMultiplierFor(asset)
 
-    const sourceBpm = asset.bpm
+    const sourceBpm = effectiveSampleBpm(asset)
     if (!sourceBpm || sourceBpm <= 0 || !dawSync.bpm || dawSync.bpm <= 0) {
         return duration
     }
@@ -274,12 +275,7 @@ function updateDawVisualPosition() {
         return
     }
 
-    const ppqReference =
-        dawSync.looping && dawSync.loopEndPpq > dawSync.loopStartPpq
-            ? dawSync.loopStartPpq
-            : 0
-    const projectSeconds =
-        Math.max(0, visualPpq - ppqReference) * (60 / dawSync.bpm)
+    const projectSeconds = visualPpq * (60 / dawSync.bpm)
     dawSync.visualCurrentTime = positiveModulo(projectSeconds, duration)
 }
 
@@ -368,7 +364,8 @@ async function syncPluginSample(immediate = false) {
             abortController.signal.aborted ||
             globalAudio.currentAsset?.uuid !== asset.uuid ||
             !dawSync.connected ||
-            dawSync.audioPort !== audioPort
+            dawSync.audioPort !== audioPort ||
+            pluginSampleKey(asset, dawSync.bpm ?? 0) !== key
 
         const renderedSample = await saveDawStretchedSampleInfo(asset, dawBpm, {
             shouldCancel,
@@ -378,7 +375,8 @@ async function syncPluginSample(immediate = false) {
             generation !== sampleLoadGeneration ||
             globalAudio.currentAsset?.uuid !== asset.uuid ||
             !dawSync.connected ||
-            dawSync.audioPort !== audioPort
+            dawSync.audioPort !== audioPort ||
+            pluginSampleKey(asset, dawSync.bpm ?? 0) !== key
         ) {
             return
         }
@@ -389,7 +387,7 @@ async function syncPluginSample(immediate = false) {
             path: renderedSample.path,
             oneShot: isOneShotAsset(asset),
             durationMs: asset.duration,
-            sourceBpm: asset.bpm ?? null,
+            sourceBpm: effectiveSampleBpm(asset) || null,
             renderedBpm: dawBpm,
         })
         await sendBridgePlaybackEnabled(bridgePlaybackEnabled)
@@ -458,6 +456,14 @@ export function setDawSyncedPlaybackEnabled(enabled: boolean) {
     }
 }
 
+export function notifyDawTempoChanged() {
+    syncedAssetUuid = null
+    clearDeferredTransposeReload()
+    clearScheduledPluginSample()
+    applyTempoSync()
+    void syncPluginSample(true)
+}
+
 export function notifyDawTransposeChanged() {
     if (!dawSync.connected || !globalAudio.currentAsset || !dawSync.bpm) return
 
@@ -489,14 +495,14 @@ export function notifyDawTransposeChanged() {
 }
 
 function desiredMediaOffsetSeconds(compensateOutputLatency: boolean = true) {
-    const sampleBpm = globalAudio.currentAsset?.bpm
+    const sampleBpm = effectiveSampleBpm(globalAudio.currentAsset)
     if (!sampleBpm || sampleBpm <= 0 || isOneShotAsset()) return 0
 
     const latencyBeats = compensateOutputLatency
         ? SAMPLE_OUTPUT_LATENCY_COMPENSATION_SECONDS * (sampleBpm / 60)
         : 0
     const rawOffset =
-        (dawSync.phrasePositionBeats + latencyBeats) * (60 / sampleBpm)
+        (dawSync.ppqPosition + latencyBeats) * (60 / sampleBpm)
     const duration =
         Number.isFinite(globalAudio.duration) && globalAudio.duration > 0
             ? globalAudio.duration
@@ -644,7 +650,9 @@ function handlePacket(payload: unknown) {
             ? packet.ppqPosition
             : dawSync.ppqPosition
     const ageMs = packetAgeMs(packet, receivedAt)
-    const ppqPosition = extrapolatePpqPosition(rawPpqPosition, bpm, ageMs)
+    const ppqPosition = playing
+        ? extrapolatePpqPosition(rawPpqPosition, bpm, ageMs)
+        : rawPpqPosition
     const ppqDelta = lastPpqPosition === null ? 0 : ppqPosition - lastPpqPosition
     const transportJumped =
         playing &&
@@ -663,6 +671,7 @@ function handlePacket(payload: unknown) {
             ? Math.round(packet.audioPort)
             : dawSync.audioPort
     if (dawSync.audioPort !== previousAudioPort) {
+        resetPluginSampleState()
         void sendBridgePlaybackEnabled(bridgePlaybackEnabled)
     }
     dawSync.timeSignatureNumerator = validTimeSignaturePart(
@@ -723,19 +732,22 @@ function resetPluginSampleState() {
     sampleLoadGeneration++
     sampleLoadAbortController?.abort()
     sampleLoadAbortController = null
-    cancelAudioRenderWorker()
     dawSync.loadedSampleDurationSeconds = 0
     dawSync.samplePositionSeconds = null
     dawSync.sampleActive = null
 }
 
 function updateConnectionStatus() {
-    const connected = Date.now() - dawSync.lastPacketAt < 1500
+    const connected = dawSync.lastPacketAt > 0 && Date.now() - dawSync.lastPacketAt < 1500
+    const wasConnected = dawSync.connected
     dawSync.connected = connected
-    if (!connected) {
+    if (!connected && wasConnected) {
         applyAppDawMute(false)
         dawSync.playing = false
         dawSync.audioPort = 0
+        if (globalAudio.ref) {
+            globalAudio.ref.playbackRate = tempoMultiplierFor(globalAudio.currentAsset)
+        }
         resetPluginSampleState()
         clearScheduledStart()
         syncedAssetUuid = null
@@ -777,6 +789,6 @@ export function stopDawSync() {
     dawSync.visualCurrentTime = 0
     dawSync.visualDuration = 0
     if (globalAudio.ref) {
-        globalAudio.ref.playbackRate = 1
+        globalAudio.ref.playbackRate = tempoMultiplierFor(globalAudio.currentAsset)
     }
 }

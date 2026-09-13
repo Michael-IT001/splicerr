@@ -2,6 +2,8 @@ import { startDrag } from "@crabnebula/tauri-plugin-drag"
 import { join, appCacheDir } from "@tauri-apps/api/path"
 import { exists, create, mkdir, readFile } from "@tauri-apps/plugin-fs"
 import { saveDawStretchedSample, saveSample, savePackImage } from "./files.svelte"
+import { tempoMultiplierFor } from "./sample-tempo.svelte"
+import { config } from "./config.svelte"
 import { semitonesFor } from "./transpose.svelte"
 import { loading } from "./loading.svelte"
 import type { SampleAsset, PackAsset } from "$lib/splice/types"
@@ -104,7 +106,7 @@ const inFlight = new Map<string, Promise<DragData | null>>()
 
 const cacheKey = (s: SampleAsset) => `${s.uuid}:${semitonesFor(s)}`
 const dawCacheKey = (s: SampleAsset, bpm: number) =>
-    `${cacheKey(s)}:daw-full:${Math.round(bpm)}`
+    `${cacheKey(s)}:daw-grid-v3:${bpm.toFixed(2)}:${tempoMultiplierFor(s)}:${config.cut_mp3_delay}`
 
 async function dragIconForSample(sampleAsset: SampleAsset) {
     const pack = sampleAsset.parents.items[0] as PackAsset

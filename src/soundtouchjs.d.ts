@@ -1,5 +1,9 @@
 declare module "soundtouchjs" {
     export class SoundTouch {
+        stretch: {
+            setParameters(sampleRate: number, sequenceMs: number, seekWindowMs: number, overlapMs: number): void
+            quickSeek: boolean
+        }
         pitch: number
         pitchOctaves: number
         pitchSemitones: number

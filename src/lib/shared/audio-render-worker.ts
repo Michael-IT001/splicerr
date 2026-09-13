@@ -108,6 +108,8 @@ function transformAudioBuffer(
     }
 
     const soundtouch = new SoundTouch()
+    soundtouch.stretch.setParameters(sampleRate, 0, 0, 8)
+    soundtouch.stretch.quickSeek = false
     if (shouldPitch) soundtouch.pitchSemitones = semitones
     if (shouldTempo) soundtouch.tempo = tempoRatio
 
@@ -184,34 +186,27 @@ function encodeWav(channels: Float32Array[], sampleRate: number) {
 }
 
 function renderToWav(request: RenderRequest) {
-    let rendered = fromChannels(request.channels, request.sampleRate)
-    rendered = transformAudioBuffer(
-        rendered,
-        request.semitones,
-        request.tempoRatio
-    )
-
-    const trimStart = Math.min(
-        rendered.length,
-        Math.max(0, Math.floor(request.trimStartSeconds * rendered.sampleRate))
-    )
-    const maxFrames =
-        request.maxDurationSeconds === null
-            ? rendered.length - trimStart
-            : Math.max(
-                  0,
-                  Math.floor(request.maxDurationSeconds * rendered.sampleRate)
-              )
-    const end = Math.min(rendered.length, trimStart + maxFrames)
+    // Remove decoder delay in SOURCE time, before stretching. Trimming a fixed
+    // 12 ms afterwards shifts the first beat by a different amount at each tempo.
+    const sourceLength = Math.min(...request.channels.map((channel) => channel.length))
+    const trimStart = Math.min(sourceLength, Math.max(0,
+        Math.round(request.trimStartSeconds * request.sampleRate)))
+    const sourceFrames = request.maxDurationSeconds === null
+        ? sourceLength - trimStart
+        : Math.max(0, Math.round(request.maxDurationSeconds * request.tempoRatio * request.sampleRate))
+    const sourceEnd = Math.min(sourceLength, trimStart + sourceFrames)
+    const source = fromChannels(request.channels.map((channel) =>
+        channel.subarray(trimStart, sourceEnd)), request.sampleRate)
+    const rendered = transformAudioBuffer(source, request.semitones, request.tempoRatio)
     const channels = Array.from(
         { length: rendered.numberOfChannels },
-        (_, channel) => rendered.getChannelData(channel).subarray(trimStart, end)
+        (_, channel) => rendered.getChannelData(channel)
     )
     const wavData = encodeWav(channels, rendered.sampleRate)
 
     return {
         wavData,
-        durationSeconds: (end - trimStart) / rendered.sampleRate,
+        durationSeconds: rendered.duration,
     }
 }
 

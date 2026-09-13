@@ -25,11 +25,33 @@
     import {
         dawSync,
         toggleDawSyncedPlayback,
+        notifyDawTempoChanged,
     } from "$lib/shared/daw-sync.svelte"
     import {
         handleDawSampleDrag,
         prefetchDawSampleDrag,
     } from "$lib/shared/drag.svelte"
+
+    import { effectiveSampleBpm, tempoMultiplierFor, setTempoMultiplier, type TempoMultiplier } from "$lib/shared/sample-tempo.svelte"
+
+    const tempoOptions: { value: TempoMultiplier; label: string }[] = [
+        { value: 0.5, label: "½" },
+        { value: 1, label: "1×" },
+        { value: 2, label: "2×" },
+    ]
+    $effect(() => {
+        const multiplier = tempoMultiplierFor(globalAudio.currentAsset)
+        if (!dawSync.connected && globalAudio.ref) {
+            globalAudio.ref.preservesPitch = true
+            globalAudio.ref.playbackRate = multiplier
+        }
+    })
+
+    function changeTempo(multiplier: TempoMultiplier) {
+        if (!globalAudio.currentAsset) return
+        setTempoMultiplier(globalAudio.currentAsset, multiplier)
+        if (dawSync.connected) notifyDawTempoChanged()
+    }
 
     let {
         class: className,
@@ -96,6 +118,12 @@
         bind:currentTime={globalAudio.currentTime}
         bind:duration={globalAudio.duration}
         bind:volume={globalAudio.volume}
+        onloadedmetadata={() => {
+            if (!dawSync.connected) {
+                globalAudio.ref.preservesPitch = true
+                globalAudio.ref.playbackRate = tempoMultiplierFor(globalAudio.currentAsset)
+            }
+        }}
         onloadstart={() => {
             globalAudio.loading = true
             // TODO: Move into list component
@@ -150,7 +178,7 @@
             >
         </div>
         {#if globalAudio.currentAsset}
-            <div class="flex gap-4 items-center shrink min-w-64">
+            <div class="flex gap-4 items-center shrink min-w-0">
                 <PackPreview side="top" pack={currentPack} {onopenpack} />
                 <div class="text-muted-foreground">
                     {#if globalAudio.currentAsset.asset_category_slug in assetIcons}
@@ -262,6 +290,23 @@
                         </Tooltip.Content>
                     </Tooltip.Root>
                 </Tooltip.Provider>
+            {/if}
+            {#if globalAudio.currentAsset}
+                <div class="flex shrink-0 flex-col items-center gap-0.5">
+                    <div class="glass-pill flex rounded-full" role="group" aria-label="Sample playback speed">
+                        {#each tempoOptions as option}
+                            <button
+                                class={cn("rounded-full px-2 py-1 text-xs", tempoMultiplierFor(globalAudio.currentAsset) === option.value ? "bg-white/20 text-foreground" : "text-muted-foreground")}
+                                aria-pressed={tempoMultiplierFor(globalAudio.currentAsset) === option.value}
+                                title={option.value === 0.5 ? "Half speed" : option.value === 2 ? "Double speed" : "Normal speed"}
+                                onclick={() => changeTempo(option.value)}
+                            >{option.label}</button>
+                        {/each}
+                    </div>
+                    {#if effectiveSampleBpm(globalAudio.currentAsset) > 0}
+                        <span class="text-[10px] text-muted-foreground tabular-nums">{dawSync.connected ? "Source " : ""}{(dawSync.connected ? effectiveSampleBpm(globalAudio.currentAsset) : (globalAudio.currentAsset.bpm ?? 0) * tempoMultiplierFor(globalAudio.currentAsset)).toFixed(1)} BPM</span>
+                    {/if}
+                </div>
             {/if}
             <TransposeDialog />
             <Button

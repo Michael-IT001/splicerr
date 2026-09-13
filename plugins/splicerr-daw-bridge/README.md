@@ -4,15 +4,31 @@ JUCE DAW bridge plugin for Splicerr.
 
 The plugin reads the host playhead and sends UDP JSON packets to the Splicerr
 app on `127.0.0.1:37651`. Splicerr listens automatically while the app is open
-and uses those packets to sync preview play/stop, playback BPM, and the first
-beat of each 4-bar phrase.
+and uses those packets to sync preview play/stop, playback BPM, and grid position.
 
 For DAW audio output, Splicerr renders the currently selected sample as a WAV
 file and sends the file path to the plugin on the dynamic control port reported
 in each sync packet. The plugin loads that WAV and renders it directly in the
 DAW audio callback, locked to the host PPQ position. Loops follow the current
-4-bar phrase phase; one-shot samples are detected by duration (up to 3 seconds)
-and trigger once at the start of each bar, then play to completion.
+project PPQ phase over their musical length, including sample switches, seeks,
+and host loop wraps. Splice's `loop` / `oneshot` category determines playback
+behavior; duration (up to 3 seconds) is only a fallback for missing categories.
+One-shots trigger once at the start of each bar, then play to completion.
+
+The player's ½ / 1× / 2× selector is remembered per sample for the current app
+session. It controls playback speed consistently: ½ plays at half the normal
+synced speed and 2× at double speed. With a DAW connected, effective source BPM
+is `sourceBpm / speed`, so the stretch ratio is `hostBpm / sourceBpm * speed`.
+For example, a 200 BPM loop with 2× uses a 100 BPM source interpretation; at a
+120 BPM host tempo the render ratio is 1.2 instead of 0.6. Without a DAW the
+selector controls preview speed with pitch preserved. One-shots and samples
+without BPM use the selected speed directly. The DAW WAV drag control uses the
+same speed as bridge playback.
+
+Rendered loop duration is trimmed to sample metadata, decoder delay is removed
+before stretching, and offline SoundTouch uses the source sample rate and full
+correlation search. New render cache names avoid reusing older WAVs.
+Both the app and the bridge plugin must be rebuilt/updated for these changes.
 
 ## Build
 

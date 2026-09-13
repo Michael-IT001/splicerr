@@ -1,9 +1,14 @@
 {
     "$schema": "https://schema.tauri.app/config/2",
     "bundle": {
-        "resources": [
-            "resources/plugins/Splicerr Bridge.component",
-            "resources/plugins/Splicerr Bridge.vst3"
+        "resources": {
+            "resources/plugins/Splicerr Bridge.component": "resources/plugins/Splicerr Bridge.component",
+            "resources/plugins/Splicerr Bridge.vst3": "resources/plugins/Splicerr Bridge.vst3",
+            "../new_icon/Assets.car": "Assets.car",
+            "../new_icon/icon.icns": "icon.icns"
+        },
+        "icon": [
+            "../new_icon/icon.icns"
         ]
     }
 }
