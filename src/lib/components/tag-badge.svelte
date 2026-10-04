@@ -24,8 +24,11 @@
 
 <Tooltip.Provider>
     <Tooltip.Root>
-        <Tooltip.Trigger class="focus:outline-none" tabindex={-1}>
+        <Tooltip.Trigger>
+            {#snippet child({ props })}
             <Button
+                {...props}
+                tabindex={-1}
                 class={cn(
                     "glass-pill px-3 min-w-14 h-8 rounded-full justify-center shrink-0 text-xs font-medium",
                     !active && "text-muted-foreground",
@@ -42,6 +45,7 @@
                 {onclick}
                 >{label}
             </Button>
+            {/snippet}
         </Tooltip.Trigger>
         <Tooltip.Content>
             <p>{count} Samples</p>

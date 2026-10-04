@@ -14,5 +14,10 @@ if (boundary < 0) throw new Error("Signalsmith factory boundary missing")
 const output = new URL("../src/lib/shared/generated/", import.meta.url)
 await mkdir(output, { recursive: true })
 await writeFile(new URL("signalsmith.mjs", output),
+    "// @ts-nocheck -- pinned third-party Emscripten output\n" +
     "// Generated from signalsmith-stretch 1.3.2. MIT: static/licenses/signalsmith-stretch.txt\n" +
     source.slice(0, boundary) + "\nexport default SignalsmithStretch;\n")
+await writeFile(new URL("signalsmith.d.mts", output),
+    'import type { SignalsmithModule } from "../../../signalsmith"\n' +
+    'export type { SignalsmithModule } from "../../../signalsmith"\n' +
+    'export default function createSignalsmith(): Promise<SignalsmithModule>\n')

@@ -12,7 +12,7 @@
     import { loading } from "$lib/shared/loading.svelte"
     import PackPreview from "$lib/components/pack-preview.svelte"
     import * as Tooltip from "$lib/components/ui/tooltip"
-    import { dataStore, fetchAssets } from "$lib/shared/store.svelte"
+    import { dataStore, toggleSearchTag, searchTagCount } from "$lib/shared/store.svelte"
     import TagBadge from "$lib/components/tag-badge.svelte"
     import { assetIcons } from "$lib/shared/icons.svelte"
     import CircleX from "lucide-svelte/icons/circle-x"
@@ -215,20 +215,14 @@
                                 {@const active = dataStore.tags.includes(
                                     tag.uuid
                                 )}
-                                {@const tag_summary_tag =
-                                    dataStore.tag_summary.find(
-                                        (t: any) => t.tag.uuid == tag.uuid
-                                    )}
                                 <TagBadge
                                     label={tag.label}
                                     variant="ghost"
                                     class="h-6 px-2 py-0 text-[11px]"
-                                    count={tag_summary_tag?.count ?? 0}
+                                    count={searchTagCount(tag.uuid)}
                                     onclick={() => {
                                         if (!active) {
-                                            dataStore.tags.push(tag.uuid)
-                                            // updateTagSummary()
-                                            fetchAssets()
+                                            toggleSearchTag(tag)
                                         }
                                     }}
                                 />

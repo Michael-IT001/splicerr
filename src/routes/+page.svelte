@@ -1,5 +1,7 @@
 <script lang="ts">
     import SampleListEntry from "./sample-list-entry.svelte"
+    import VirtualSampleList from "$lib/components/virtual-sample-list.svelte"
+    import { SAMPLE_ROW_HEIGHT } from "$lib/shared/virtual-list"
     import SearchInput from "$lib/components/search-input.svelte"
     import { ScrollArea } from "$lib/components/ui/scroll-area"
     import { onMount, tick } from "svelte"
@@ -31,6 +33,8 @@
         randomSeed,
         openPackSamples,
         closePackSamples,
+        fetchNextPage,
+        toggleSearchTag,
     } from "$lib/shared/store.svelte"
     import KeySelect from "$lib/components/key-select.svelte"
     import CollectionsSidebar from "$lib/components/collections-sidebar.svelte"
@@ -136,18 +140,10 @@
     //     )
     // )
 
-    $effect(() => {
-        if (
-            queryStore.sort in ["random", "popularity", "relevance", "recency"]
-        ) {
-            queryStore.order = "DESC"
-        }
-    })
-
     storeCallbacks.onbeforedataupdate = () => {
         // The tag drawer/viewport only exist in browse mode; a fetch can resolve
         // while a collection is open, so bail out if they're not mounted.
-        viewportRef?.scrollTo({ top: 0, behavior: "smooth" })
+        viewportRef?.scrollTo({ top: 0, behavior: "auto" })
     }
 
     storeCallbacks.onbeforetagsupdate = () => {
@@ -162,6 +158,23 @@
     let tagsDrawerRef = $state<HTMLElement>(null!)
     let searchInputRef = $state<HTMLInputElement>(null!)
 
+    $effect(() => {
+        const container = tagsContainerRef
+        const drawer = tagsDrawerRef
+        if (!container || !drawer) return
+        const resize = () => { drawer.style.height = `${container.offsetHeight}px` }
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resize)
+        observer?.observe(container)
+        // Keep the panel usable on WebKit versions without ResizeObserver.
+        if (!observer) { dataStore.tag_summary; expandTags; void tick().then(resize) }
+        window.addEventListener("resize", resize)
+        resize()
+        return () => {
+            observer?.disconnect()
+            window.removeEventListener("resize", resize)
+        }
+    })
+
     const selectedSampleIndex = $derived(
         shownSamples.findIndex(
             (sampleAsset) => sampleAsset.uuid == globalAudio.currentAsset?.uuid
@@ -175,6 +188,7 @@
                 queryStore.order = "ASC"
             } else {
                 queryStore.sort = DEFAULT_SORT
+                queryStore.order = "DESC"
             }
         } else {
             queryStore.sort = newSort
@@ -199,6 +213,19 @@
         globalAudio.playSampleAsset(sampleAsset)
     }
 
+    async function revealSample(index: number) {
+        if (!viewportRef) return
+        const top = index * SAMPLE_ROW_HEIGHT
+        if (top < viewportRef.scrollTop) viewportRef.scrollTop = top
+        else if (top + SAMPLE_ROW_HEIGHT > viewportRef.scrollTop + viewportRef.clientHeight) {
+            viewportRef.scrollTop = top + SAMPLE_ROW_HEIGHT - viewportRef.clientHeight
+        }
+        // Mount the target row before focusing it during keyboard navigation.
+        await tick()
+        document.getElementById(`sample-list-entry-${shownSamples[index]?.uuid}`)
+            ?.scrollIntoView({ block: "nearest" })
+    }
+
     const gotoPrev = () => {
         const currentIndex = shownSamples.findIndex(
             (asset) => asset.uuid === globalAudio.currentAsset?.uuid
@@ -206,11 +233,7 @@
         if (currentIndex > 0) {
             const sampleAsset = shownSamples[currentIndex - 1]
             selectOrPlaySample(sampleAsset)
-            const entryEl = document.getElementById(
-                `sample-list-entry-${sampleAsset.uuid}`
-            )
-            if (entryEl)
-                entryEl.scrollIntoView({ behavior: "smooth", block: "nearest" })
+            void revealSample(currentIndex - 1)
         }
     }
 
@@ -221,11 +244,7 @@
         if (currentIndex !== -1 && currentIndex + 1 < shownSamples.length) {
             const sampleAsset = shownSamples[currentIndex + 1]
             selectOrPlaySample(sampleAsset)
-            const entryEl = document.getElementById(
-                `sample-list-entry-${sampleAsset.uuid}`
-            )
-            if (entryEl)
-                entryEl.scrollIntoView({ behavior: "smooth", block: "nearest" })
+            void revealSample(currentIndex + 1)
         }
     }
 
@@ -237,22 +256,27 @@
     //     )
 
     onMount(() => {
-        viewportRef.addEventListener("scroll", () => {
+        const viewport = viewportRef
+        const onScroll = () => {
             if (
                 viewStore.mode === "browse" &&
                 !loading.assets &&
                 viewportRef.scrollTop + viewportRef.clientHeight >=
                     viewportRef.scrollHeight - viewportRef.clientHeight
             ) {
-                queryStore.page += 1
-                console.log("📃 End of list reached, loading more assets")
-                fetchAssets()
+                void fetchNextPage()
             }
-        })
+        }
+        viewport.addEventListener("scroll", onScroll, { passive: true })
 
         searchInputRef.focus()
 
         fetchAssets()
+        return () => {
+            viewport.removeEventListener("scroll", onScroll)
+            storeCallbacks.onbeforedataupdate = null
+            storeCallbacks.onbeforetagsupdate = null
+        }
     })
 </script>
 
@@ -310,6 +334,20 @@
         {/if}
 
         {#if view.kind === "browse"}
+        {#if dataStore.tags.length > 0}
+            <div class="flex flex-wrap items-center gap-2" aria-label="Active search tags">
+                {#each dataStore.tags as uuid (uuid)}
+                    <Button variant="outline" size="sm" class="glass-pill glass-pill-active h-7 rounded-full"
+                        aria-label={`Remove ${dataStore.tagLabels[uuid] ?? uuid} filter`}
+                        onclick={() => toggleSearchTag({ uuid, label: dataStore.tagLabels[uuid] ?? uuid, __typename: "Tag" })}>
+                        {dataStore.tagLabels[uuid] ?? uuid} ×
+                    </Button>
+                {/each}
+                <Button variant="ghost" size="sm" class="h-7" onclick={() => { dataStore.tags = []; fetchAssets() }}>
+                    Clear tags
+                </Button>
+            </div>
+        {/if}
         <div
             class="transition-[height] ease-in-out overflow-clip"
             bind:this={tagsDrawerRef}
@@ -339,20 +377,7 @@
                                 label={tag.tag.label}
                                 count={tag.count}
                                 {active}
-                                onclick={() => {
-                                    if (active) {
-                                        dataStore.tags.splice(
-                                            dataStore.tags.indexOf(
-                                                tag.tag.uuid
-                                            ),
-                                            1
-                                        )
-                                    } else {
-                                        dataStore.tags.push(tag.tag.uuid)
-                                    }
-                                    // updateTagSummary()
-                                    fetchAssets()
-                                }}
+                                onclick={() => toggleSearchTag(tag.tag)}
                             />
                         {/each}
                     </div>
@@ -360,6 +385,7 @@
                 <Button
                     variant="outline"
                     size="icon"
+                    aria-label={expandTags ? "Collapse tags" : "Show all tags"}
                     onclick={() => {
                         expandTags = !expandTags
                         tick().then(() => {
@@ -390,6 +416,7 @@
                 onclick={() => {
                     queryStore.random_seed = randomSeed()
                     queryStore.sort = "random"
+                    queryStore.order = "DESC"
                     fetchAssets()
                 }}
             >
@@ -397,7 +424,7 @@
             </Button>
             <SortSelect
                 bind:sort={queryStore.sort}
-                onselect={fetchAssets}
+                onselect={() => { queryStore.order = "DESC"; fetchAssets() }}
                 order={queryStore.order}
             />
         </div>
@@ -501,8 +528,10 @@
             }
         }}
     >
-        <div class="flex flex-col pb-4 size-full">
-            {#each shownSamples as sampleAsset, index (sampleAsset.uuid)}
+        <div class="flex flex-col pb-4 min-h-full">
+            {#if shownSamples.length > 0}
+            <VirtualSampleList samples={shownSamples} viewport={viewportRef}>
+            {#snippet row(sampleAsset, index)}
                 {@const selected =
                     globalAudio.currentAsset?.uuid == sampleAsset.uuid}
                 <SampleListEntry
@@ -524,9 +553,8 @@
                             )
                     }}
                 />
-                {#if index < shownSamples.length - 1}
-                    <div class="h-1"></div>
-                {/if}
+            {/snippet}
+            </VirtualSampleList>
             {:else}
                 <div
                     class="flex flex-col gap-2 justify-center items-center size-full text-muted-foreground"
@@ -556,7 +584,7 @@
                         <p class="text-sm">Try different keywords</p>
                     {/if}
                 </div>
-            {/each}
+            {/if}
             {#if view.kind === "browse" && loading.fetchError && dataStore.sampleAssets.length > 0}
                 <div
                     class="flex flex-col py-8 gap-2 justify-center items-center text-muted-foreground"

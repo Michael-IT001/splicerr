@@ -282,11 +282,14 @@ function updateDawVisualPosition() {
 }
 
 function startVisualClock() {
-    if (visualTimer) return
+    if (visualTimer || !dawSync.connected || !dawSync.playing || !dawSync.playbackEnabled || document.hidden) return
 
     const tick = () => {
+        visualTimer = 0
         updateDawVisualPosition()
-        visualTimer = window.requestAnimationFrame(tick)
+        if (dawSync.connected && dawSync.playing && dawSync.playbackEnabled && !document.hidden) {
+            visualTimer = window.requestAnimationFrame(tick)
+        }
     }
     visualTimer = window.requestAnimationFrame(tick)
 }
@@ -736,6 +739,8 @@ function handlePacket(payload: unknown) {
     dawSync.lastError = null
 
     updateBarPosition()
+    updateDawVisualPosition()
+    startVisualClock()
     if (transportJumped) {
         syncedAssetUuid = null
         lastOneShotBarIndex = null

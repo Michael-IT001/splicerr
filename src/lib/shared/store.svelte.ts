@@ -10,6 +10,7 @@ import type {
     SamplesSearchResponse,
     SortOrder,
     TagSummaryEntry,
+    AssetTag,
 } from "$lib/splice/types"
 import { globalAudio } from "./audio.svelte"
 import { loading, beginSampleOperation, endSampleOperation } from "./loading.svelte"
@@ -36,9 +37,31 @@ export const dataStore = $state({
     // Pitch-shifted preview blobs, keyed by `${uuid}:${semitones}`
     transposedSamples: new Map<string, string>(),
     tags: [] as string[],
+    tagLabels: {} as Record<string, string>,
+    tagTaxonomies: {} as Record<string, string>,
     tag_summary: [] as TagSummaryEntry[],
     total_records: 0,
+    total_pages: 0,
 })
+
+const tagCounts = $derived(new Map(dataStore.tag_summary.map((entry) => [entry.tag.uuid, entry.count])))
+export function searchTagCount(uuid: string) { return tagCounts.get(uuid) ?? 0 }
+
+export function toggleSearchTag(tag: AssetTag & { taxonomy?: { name: string } | null }) {
+    dataStore.tagLabels[tag.uuid] = tag.label
+    if (tag.taxonomy) dataStore.tagTaxonomies[tag.uuid] = tag.taxonomy.name
+    const index = dataStore.tags.indexOf(tag.uuid)
+    if (index >= 0) dataStore.tags.splice(index, 1)
+    else {
+        // Instrument facets are sound-type choices, not an intersection such
+        // as "kick AND snare AND hi-hat". Keep genre/character filters intact.
+        if (dataStore.tagTaxonomies[tag.uuid] === "Instrument") {
+            dataStore.tags = dataStore.tags.filter((uuid) => dataStore.tagTaxonomies[uuid] !== "Instrument")
+        }
+        dataStore.tags.push(tag.uuid)
+    }
+    return fetchAssets()
+}
 
 export const keys = [
     "C",
@@ -80,7 +103,7 @@ const queryIdentity = $derived({
     order: queryStore.order,
     random_seed: queryStore.random_seed,
     parent_asset_uuid: queryStore.parent_asset_uuid,
-    tags: dataStore.tags,
+    tags: [...new Set(dataStore.tags)].sort(),
     asset_category_slug: queryStore.asset_category_slug,
     bpm: queryStore.bpm?.trim() || null,
     min_bpm: queryStore.min_bpm,
@@ -175,16 +198,39 @@ function trimTransposedCache() {
 }
 
 let latestFetch = 0
+let activeSearch: { key: string; promise: Promise<void> } | null = null
+let retryPage: { identity: string; page: number } | null = null
 
-export const fetchAssets = async () => {
+export function fetchAssets() {
+    const identity = JSON.stringify(queryIdentity)
+    const page = identity !== currentQueryIdentity ? 1 : retryPage?.identity === identity ? retryPage.page : queryStore.page
+    const key = `${identity}:${page}`
+    if (activeSearch?.key === key) return activeSearch.promise
+    const promise = runFetchAssets().finally(() => {
+        if (activeSearch?.promise === promise) activeSearch = null
+    })
+    activeSearch = { key, promise }
+    return promise
+}
+
+export function fetchNextPage() {
+    if (loading.assets || loading.beforeFirstLoad || loading.fetchError) return
+    if (JSON.stringify(queryIdentity) !== currentQueryIdentity) return
+    if (queryStore.page >= dataStore.total_pages) return
+    queryStore.page++
+    return fetchAssets()
+}
+
+async function runFetchAssets() {
     const identityBeforeFetch = JSON.stringify(queryIdentity)
     const identity = JSON.parse(identityBeforeFetch)
     const replacingQuery = identityBeforeFetch !== currentQueryIdentity
     if (replacingQuery) {
         queryStore.page = 1
+        retryPage = null
         storeCallbacks.onbeforedataupdate?.()
     }
-    const page = queryStore.page
+    const page = retryPage?.identity === identityBeforeFetch ? retryPage.page : queryStore.page
     const request = ++latestFetch
     const isCurrent = () => request === latestFetch &&
         identityBeforeFetch === JSON.stringify(queryIdentity)
@@ -219,16 +265,35 @@ export const fetchAssets = async () => {
             dataStore.sampleAssets.push(...incoming)
         }
         currentQueryIdentity = identityBeforeFetch
+        queryStore.page = page
+        retryPage = null
         dataStore.total_records = searchResult.response_metadata.records
+        dataStore.total_pages = searchResult.items.length === 0 ? page : searchResult.pagination_metadata.totalPages
+        for (const entry of searchResult.tag_summary) {
+            dataStore.tagLabels[entry.tag.uuid] = entry.tag.label
+            if (entry.tag.taxonomy) dataStore.tagTaxonomies[entry.tag.uuid] = entry.tag.taxonomy.name
+        }
+        for (const asset of incoming) {
+            for (const tag of asset.tags) dataStore.tagLabels[tag.uuid] = tag.label
+        }
         storeCallbacks.onbeforetagsupdate?.()
-        dataStore.tag_summary = searchResult.tag_summary
+        // Keep active filters removable even when their intersection is empty.
+        const returnedTags = new Set(searchResult.tag_summary.map((entry) => entry.tag.uuid))
+        dataStore.tag_summary = [
+            ...dataStore.tag_summary.filter((entry) => dataStore.tags.includes(entry.tag.uuid) && !returnedTags.has(entry.tag.uuid))
+                .map((entry) => ({ ...entry, count: 0 })),
+            ...searchResult.tag_summary,
+        ]
         loading.beforeFirstLoad = false
         loading.fetchError = null
     } catch (error) {
         if (!isCurrent()) return
         loading.fetchError = error instanceof Error ? error : new Error(String(error))
         // A failed next-page fetch must be retryable, not skip that page next time.
-        if (page > 1) queryStore.page = page - 1
+        if (page > 1) {
+            queryStore.page = page - 1
+            retryPage = { identity: identityBeforeFetch, page }
+        }
     } finally {
         if (request === latestFetch) loading.assets = false
     }

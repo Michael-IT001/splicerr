@@ -128,7 +128,7 @@
                     }
                 }
             }}
-            oninput={(event) => handleInput(event.currentTarget.value, event.isComposing)}
+            oninput={(event) => handleInput(event.currentTarget.value, event instanceof InputEvent && event.isComposing)}
             oncompositionend={(event) => handleInput(event.currentTarget.value)}
             class="select-text placeholder:text-muted-foreground/80 flex h-10 w-full rounded-md bg-transparent py-3 outline-none disabled:cursor-not-allowed disabled:opacity-50 text-[15px]"
         />

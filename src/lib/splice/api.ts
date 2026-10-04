@@ -86,8 +86,6 @@ export async function querySplice(
     variables: typeof template.variables = {}
 ) {
     const body = { ...template, variables: { ...template.variables, ...variables } }
-    const startTime = Date.now()
-    console.log("💌 Requesting", body)
     try {
         // Routed through the `splice_graphql` Rust command, which relays the
         // request through a hidden webview parked on the Splice origin. Splice's
@@ -98,7 +96,9 @@ export async function querySplice(
             body: JSON.stringify(body),
         })
         const json = JSON.parse(text)
-        console.log("📬 Received", json, "after", Date.now() - startTime, "ms")
+        if (json.errors?.length) {
+            throw new Error(json.errors.map((error: { message?: string }) => error.message ?? "Splice query failed").join("; "))
+        }
         return json
     } catch (error) {
         console.error("⚠️ Splice query failed", error)

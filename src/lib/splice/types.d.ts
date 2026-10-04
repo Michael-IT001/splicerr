@@ -38,7 +38,7 @@ export type TagSummaryEntry = {
             uuid: string
             name: string
             __typename: string
-        }
+        } | null
         __typename: string
     }
     __typename: string
@@ -126,6 +126,6 @@ export type AssetTypeSlug = "sample" | "preset" | "pack"
 
 export type AssetCategorySlug = "loop" | "oneshot"
 
-export type Key = (typeof keys)[number]
+export type Key = "C" | "C#" | "D" | "D#" | "E" | "F" | "F#" | "G" | "G#" | "A" | "A#" | "B"
 
-export type ChordType = (typeof chordTypes)[number]
+export type ChordType = "major" | "minor"

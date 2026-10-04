@@ -19,8 +19,10 @@
         onselect: () => void
     } = $props()
 
-    const options: { key: Key; chord_type: ChordType | null; label: string }[] =
+    const options: { key: Key | null; chord_type: ChordType | null; label: string }[] =
         [
+            { key: null, chord_type: "major", label: "Major keys" },
+            { key: null, chord_type: "minor", label: "Minor keys" },
             ...keys.map((k) => ({
                 key: k,
                 chord_type: null,
@@ -28,12 +30,12 @@
             })),
             ...keys.map((k) => ({
                 key: k,
-                chord_type: "major",
+                chord_type: "major" as const,
                 label: formatKey(k, "major"),
             })),
             ...keys.map((k) => ({
                 key: k,
-                chord_type: "minor",
+                chord_type: "minor" as const,
                 label: formatKey(k, "minor"),
             })),
         ]
@@ -87,12 +89,12 @@
                             onselect()
                         }}
                     >
-                        <Check class={cn(key !== null && "text-transparent")} />
+                        <Check class={cn((key !== null || chord_type !== null) && "text-transparent")} />
                         Any key
                     </Command.Item>
                     {#each options as option}
                         <Command.Item
-                            value={`${option.key} ${option.chord_type}`}
+                            value={option.label}
                             onSelect={() => {
                                 key = option.key
                                 chord_type = option.chord_type

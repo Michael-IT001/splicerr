@@ -11,7 +11,7 @@
     import { buttonVariants } from "$lib/components/ui/button/index.js"
     import * as Tooltip from "$lib/components/ui/tooltip/index.js"
     import LoaderCircle from "lucide-svelte/icons/loader-circle"
-    import { dataStore, fetchAssets } from "$lib/shared/store.svelte"
+    import { dataStore, toggleSearchTag, searchTagCount } from "$lib/shared/store.svelte"
     import { cn, formatKey } from "$lib/utils"
     import { loading } from "$lib/shared/loading.svelte"
     import { assetIcons } from "$lib/shared/icons.svelte"
@@ -82,7 +82,7 @@
     })
 
     const pack = $derived(sampleAsset.parents.items[0])
-    const name = $derived(sampleAsset.name.split("/").slice(-1))
+    const name = $derived(sampleAsset.name.split("/").slice(-1)[0])
     const waveformProgress = $derived.by(() => {
         if (!selected) return 0
 
@@ -108,15 +108,20 @@
     // macOS.
 </script>
 
-<button
+<!-- The row prepares native dragging on press; its play/menu controls and the
+     scroll area's keyboard handler provide the keyboard actions. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div
     class={cn(
-        "glass-row flex gap-4 items-center justify-between p-2 rounded-2xl focus:outline-none cursor-grab",
+        "glass-row flex h-[72px] gap-4 items-center justify-between p-2 rounded-2xl focus:outline-none cursor-grab",
         selected && "glass-row-selected",
         className
     )}
     id={`sample-list-entry-${sampleAsset.uuid}`}
     draggable="true"
     tabindex="-1"
+    role="group"
+    aria-label={name}
     onmousedown={() => {
         globalAudio.selectSampleAsset(sampleAsset, false)
         if (!dawSync.connected) {
@@ -183,19 +188,14 @@
             <div class="flex gap-1 text-xs overflow-clip text-nowrap pt-1">
                 {#each sampleAsset.tags as tag}
                     {@const active = dataStore.tags.includes(tag.uuid)}
-                    {@const tag_summary_tag = dataStore.tag_summary.find(
-                        (t: any) => t.tag.uuid == tag.uuid
-                    )}
                     <TagBadge
                         label={tag.label}
                         variant="ghost"
                         class="h-6 px-2 py-0 text-[11px]"
-                        count={tag_summary_tag?.count ?? 0}
+                        count={searchTagCount(tag.uuid)}
                         onclick={() => {
                             if (!active) {
-                                dataStore.tags.push(tag.uuid)
-                                // updateTagSummary()
-                                fetchAssets()
+                                toggleSearchTag(tag)
                             }
                         }}
                     />
@@ -204,7 +204,7 @@
         </div>
     </div>
     <Waveform
-        src={sampleAsset.files[1].url}
+        src={sampleAsset.files[1]?.url ?? ""}
         progress={waveformProgress}
         onseek={(progress) => {
             if (isDawTransportActive()) {
@@ -325,4 +325,4 @@
             </Popover.Content>
         </Popover.Root>
     </span>
-</button>
+</div>

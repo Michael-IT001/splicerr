@@ -36,6 +36,8 @@ https://github.com/user-attachments/assets/34f1ba90-c881-4a04-a5df-c147bdb51c2c
 - **Transpose by key or pitch (tempo-preserving)** ✨ _new in this fork_
 - Search suggestions
 - Tag filtering
+- Search all major or minor keys; sound-type filters replace the previously selected instrument
+- Virtualized result lists and bounded, cancellable waveform downloads
 - Infinite scrolling
 - Waveform previews
 - Sort by popularity, bpm & more
@@ -49,6 +51,8 @@ https://github.com/user-attachments/assets/34f1ba90-c881-4a04-a5df-c147bdb51c2c
 2. Clone the project: `git clone https://github.com/robert-k/splicerr`
 3. Install dependencies: `pnpm i`
 4. Start the development server: `pnpm tauri dev`
+
+Run `pnpm check` and `pnpm test:search` for type checks and focused search/waveform regression checks. Audio and DAW acceptance require the native app and a real host.
 
 ### macOS icon resources
 

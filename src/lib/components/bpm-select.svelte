@@ -3,7 +3,7 @@
     import { cn } from "$lib/utils"
     import ChevronDown from "lucide-svelte/icons/chevron-down"
     import { Slider } from "$lib/components/ui/slider/index.js"
-    import { tick } from "svelte"
+    import { onDestroy, tick } from "svelte"
 
     const MIN_BPM = 40
     const MAX_BPM = 200
@@ -28,6 +28,15 @@
     let inputText = $state("")
     let inputRange = $state([100, 120])
     let isKeyboardInput = false
+    let lastFilterSignature = ""
+
+    $effect(() => {
+        const signature = JSON.stringify([bpm, min_bpm, max_bpm])
+        if (signature === lastFilterSignature) return
+        lastFilterSignature = signature
+        if (isKeyboardInput) return
+        inputText = bpm || (min_bpm !== null && max_bpm !== null ? `${min_bpm} - ${max_bpm}` : "")
+    })
 
     let open = $state(false)
 
@@ -38,6 +47,7 @@
             action()
         }, time)
     }
+    onDestroy(() => clearTimeout(timer))
 
     const handleBlur = (event: FocusEvent) => {
         // TODO: Make slider unfocusable, otherwise we get stuck in the bpm-select

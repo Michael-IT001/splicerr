@@ -2,7 +2,6 @@ import {
     exists,
     BaseDirectory,
     readTextFile,
-    create,
     writeTextFile,
     mkdir,
 } from "@tauri-apps/plugin-fs"
@@ -109,26 +108,16 @@ export async function loadCollections() {
     collectionsStore.loaded = true
 }
 
-export async function saveCollections() {
-    const appConfig = await appConfigDir()
-    if (!(await exists(appConfig))) await mkdir(appConfig)
+let collectionWrite: Promise<void> = Promise.resolve()
 
-    if (
-        !(await exists(COLLECTIONS_FILE_NAME, {
-            baseDir: BaseDirectory.AppConfig,
-        }))
-    ) {
-        await create(COLLECTIONS_FILE_NAME, {
-            baseDir: BaseDirectory.AppConfig,
-        })
-    }
-
-    await writeTextFile(
-        COLLECTIONS_FILE_NAME,
-        JSON.stringify({ collections: collectionsStore.collections }),
-        { baseDir: BaseDirectory.AppConfig }
-    )
-    console.log("💾 Collections saved")
+export function saveCollections() {
+    const snapshot = JSON.stringify({ collections: collectionsStore.collections })
+    collectionWrite = collectionWrite.catch(() => {}).then(async () => {
+        const directory = await appConfigDir()
+        await mkdir(directory, { recursive: true })
+        await writeTextFile(COLLECTIONS_FILE_NAME, snapshot, { baseDir: BaseDirectory.AppConfig })
+    })
+    return collectionWrite
 }
 
 export function createCollection(name: string): Collection {

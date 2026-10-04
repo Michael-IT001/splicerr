@@ -1,6 +1,6 @@
 [package]
 name = "splicerr"
-version = "1.15.5"
+version = "1.15.6"
 description = "Yet another Splice frontend, inspired by ascpixi"
 authors = ["kosro"]
 edition = "2021"

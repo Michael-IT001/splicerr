@@ -3,7 +3,6 @@
     import type { PackAsset } from "$lib/splice/types"
     import { openUrl } from "@tauri-apps/plugin-opener"
     import { cn } from "$lib/utils"
-    import { onMount } from "svelte"
     import ExternalLink from "lucide-svelte/icons/external-link"
 
     const {
@@ -21,7 +20,7 @@
     } = $props()
 
     const name = $derived(pack?.name.split("/").slice(-1)[0])
-    const imgSrc = $derived(pack?.files[0].url)
+    const imgSrc = $derived(pack?.files[0]?.url)
     let contextMenu = $state<{ x: number; y: number } | null>(null)
     const sizeStyle = $derived(
         `width: ${size * 0.25}rem; height: ${size * 0.25}rem;`
@@ -49,16 +48,17 @@
         }
     }
 
-    onMount(() => {
-        const closeContextMenu = () => (contextMenu = null)
-        const closeOnEscape = (event: KeyboardEvent) => {
-            if (event.key === "Escape") closeContextMenu()
-        }
-        window.addEventListener("click", closeContextMenu)
-        window.addEventListener("keydown", closeOnEscape)
+    // Only the open menu needs global dismissal listeners, regardless of how
+    // many pack covers are currently displayed.
+    $effect(() => {
+        if (!contextMenu) return
+        const close = () => (contextMenu = null)
+        const escape = (event: KeyboardEvent) => { if (event.key === "Escape") close() }
+        window.addEventListener("click", close)
+        window.addEventListener("keydown", escape)
         return () => {
-            window.removeEventListener("click", closeContextMenu)
-            window.removeEventListener("keydown", closeOnEscape)
+            window.removeEventListener("click", close)
+            window.removeEventListener("keydown", escape)
         }
     })
 </script>
@@ -92,6 +92,8 @@
                 )}
                 style={sizeStyle}
                 draggable="false"
+                loading="lazy"
+                decoding="async"
             />
         </HoverCard.Trigger>
         <HoverCard.Content {side} class="flex flex-col justify-center gap-2">
