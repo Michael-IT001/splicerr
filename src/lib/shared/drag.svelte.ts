@@ -17,6 +17,12 @@ import {
 } from "./config.svelte"
 import { semitonesFor } from "./transpose.svelte"
 import { toast } from "./toasts.svelte"
+import {
+    downloadsCollection,
+    recordDownloadedSample,
+    removeDownloadedSample,
+    saveCollections,
+} from "./collections.svelte"
 import type { SampleAsset, PackAsset } from "$lib/splice/types"
 
 async function createInvisibleIcon(): Promise<string> {
@@ -98,9 +104,132 @@ const inFlight = new Map<string, Promise<DragData | null>>()
 const diskChecked = new Set<string>()
 const diskDownloaded = new Set<string>()
 let stateVersion = $state(0)
+let reconcilingDisk = false
+let reconcileQueued = false
 
 function bumpState() {
     stateVersion++
+}
+
+function clearSampleDownloadState(sampleUuid: string) {
+    const token = `:${sampleUuid}:`
+    for (const key of [...dragCache.keys()]) {
+        if (key.includes(token)) dragCache.delete(key)
+    }
+    for (const key of [...diskDownloaded]) {
+        if (key.includes(token)) diskDownloaded.delete(key)
+    }
+    for (const key of [...diskChecked]) {
+        if (key.includes(token)) diskChecked.delete(key)
+    }
+}
+
+/**
+ * Reconciles in-memory download caches and the built-in Downloads collection
+ * against actual files on disk, so deleting a WAV in Finder/Explorer
+ * immediately clears its checkmark and removes it from Downloads.
+ */
+export async function syncDownloadsWithDisk() {
+    if (reconcilingDisk) {
+        reconcileQueued = true
+        return
+    }
+    reconcilingDisk = true
+    try {
+        let changed = false
+
+        for (const [key, data] of [...dragCache.entries()]) {
+            try {
+                if (!(await exists(data.path))) {
+                    dragCache.delete(key)
+                    diskDownloaded.delete(key)
+                    diskChecked.delete(key)
+                    changed = true
+                }
+            } catch {
+                // Ignore transient fs errors.
+            }
+        }
+
+        const col = downloadsCollection()
+        if (col) {
+            let pathsPruned = false
+            for (const uuid of [...col.sample_uuids]) {
+                const candidatePaths = new Set<string>(
+                    Array.isArray(col.file_paths?.[uuid])
+                        ? col.file_paths[uuid]
+                        : []
+                )
+                const asset = col.samples[uuid]
+                if (asset && isSamplesDirValid()) {
+                    const currentPath = await savedSamplePath(asset)
+                    if (currentPath) candidatePaths.add(currentPath)
+                }
+
+                const alive: string[] = []
+                for (const p of candidatePaths) {
+                    try {
+                        if (await exists(p)) alive.push(p)
+                    } catch {
+                        // Ignore transient fs errors.
+                    }
+                }
+
+                if (alive.length === 0) {
+                    removeDownloadedSample(uuid)
+                    clearSampleDownloadState(uuid)
+                    changed = true
+                } else if (col.file_paths) {
+                    const prev = col.file_paths[uuid] ?? []
+                    if (
+                        prev.length !== alive.length ||
+                        prev.some((p, i) => p !== alive[i])
+                    ) {
+                        col.file_paths[uuid] = alive
+                        pathsPruned = true
+                    }
+                }
+            }
+            if (pathsPruned) {
+                saveCollections()
+            }
+        }
+
+        if (changed) {
+            bumpState()
+        }
+    } finally {
+        reconcilingDisk = false
+        if (reconcileQueued) {
+            reconcileQueued = false
+            void syncDownloadsWithDisk()
+        }
+    }
+}
+
+if (typeof window !== "undefined") {
+    window.addEventListener("focus", () => {
+        void syncDownloadsWithDisk()
+    })
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+            void syncDownloadsWithDisk()
+        }
+    })
+    window.setInterval(() => {
+        if (document.hidden) return
+        const col = downloadsCollection()
+        if (
+            dragCache.size > 0 ||
+            diskDownloaded.size > 0 ||
+            (col?.sample_uuids.length ?? 0) > 0
+        ) {
+            void syncDownloadsWithDisk()
+        }
+    }, 2000)
+    window.setTimeout(() => {
+        void syncDownloadsWithDisk()
+    }, 600)
 }
 
 const cacheKey = (s: SampleAsset) =>
@@ -142,7 +271,8 @@ async function dragIconForSample(sampleAsset: SampleAsset): Promise<string> {
 export function isSampleDownloaded(sampleAsset: SampleAsset): boolean {
     void stateVersion
     const key = cacheKey(sampleAsset)
-    return dragCache.has(key) || diskDownloaded.has(key)
+    if (dragCache.has(key) || diskDownloaded.has(key)) return true
+    return downloadsCollection()?.sample_uuids.includes(sampleAsset.uuid) ?? false
 }
 
 export function isSampleDownloading(sampleAsset: SampleAsset): boolean {
@@ -175,6 +305,7 @@ export function checkSampleDownloadedOnDisk(sampleAsset: SampleAsset) {
             const path = await savedSamplePath(sampleAsset)
             if (!path || !(await exists(path))) return
             diskDownloaded.add(key)
+            recordDownloadedSample(sampleAsset, path)
 
             const pack = sampleAsset.parents?.items?.[0] as PackAsset | undefined
             const cacheDir = await appCacheDir()
@@ -223,6 +354,7 @@ export function downloadSample(
             const data = { path, iconPath }
             dragCache.set(key, data)
             diskDownloaded.add(key)
+            recordDownloadedSample(sampleAsset, path)
             bumpState()
             if (options?.notifyReadyToDrag) {
                 const displayName = sampleAsset.name.split("/").slice(-1)[0]
@@ -281,6 +413,7 @@ export async function revealOrDownloadSample(sampleAsset: SampleAsset) {
         dragCache.delete(key)
         diskDownloaded.delete(key)
         diskChecked.delete(key)
+        removeDownloadedSample(sampleAsset.uuid)
         bumpState()
     }
 
@@ -309,6 +442,7 @@ export function prefetchDawSampleDrag(
             const iconPath = await dragIconForSample(sampleAsset)
             const data = { path, iconPath }
             dragCache.set(key, data)
+            recordDownloadedSample(sampleAsset, path)
             bumpState()
             if (options?.notifyReadyToDrag) {
                 const displayName = sampleAsset.name.split("/").slice(-1)[0]
@@ -357,6 +491,7 @@ export function handleSampleDrag(event: DragEvent, sampleAsset: SampleAsset) {
             diskDownloaded.delete(key)
             diskChecked.delete(key)
             bumpState()
+            void syncDownloadsWithDisk()
         })
     } else {
         console.log("🫳 Downloading on drag:", sampleAsset.name)

@@ -506,11 +506,18 @@ export async function getPlaybackSampleURL(
 }
 
 /**
- * Warms the in-memory preview blob cache without writing anything to disk or
- * flashing loading spinners, so clicking/auditioning starts immediately.
+ * Warms the in-memory MP3 preview blob cache without writing anything to disk,
+ * flashing loading spinners, or queueing heavy Web Worker pitch-shift jobs,
+ * so clicking/auditioning starts immediately even when Transpose is enabled.
  */
 export function prefetchSamplePreview(sampleAsset: SampleAsset) {
-    void getPlaybackSampleURL(sampleAsset, { silent: true }).catch(() => {})
+    if (
+        dataStore.descrambledSamples.has(sampleAsset.uuid) ||
+        previewDownloads.size >= 2
+    ) {
+        return
+    }
+    void getDescrambledSampleURL(sampleAsset, { silent: true }).catch(() => {})
 }
 
 /** Drops every cached pitch-shifted blob (e.g. after transpose settings change). */

@@ -51,6 +51,7 @@
         isLiked,
         openNewCollectionDialog,
         LIKES_UUID,
+        DOWNLOADS_UUID,
     } from "$lib/shared/collections.svelte"
 
     let {
@@ -82,7 +83,6 @@
     let hoverPrefetchTimer: number | null = null
 
     $effect(() => {
-        checkSampleDownloadedOnDisk(sampleAsset)
         return () => {
             if (hoverPrefetchTimer !== null) {
                 window.clearTimeout(hoverPrefetchTimer)
@@ -177,12 +177,13 @@
     role="group"
     aria-label={name}
     onmouseenter={() => {
+        checkSampleDownloadedOnDisk(sampleAsset)
         if (dawSync.connected) return
         if (hoverPrefetchTimer !== null) window.clearTimeout(hoverPrefetchTimer)
         hoverPrefetchTimer = window.setTimeout(() => {
             hoverPrefetchTimer = null
             prefetchSamplePreview(sampleAsset)
-        }, 40)
+        }, 80)
     }}
     onmouseleave={() => {
         if (hoverPrefetchTimer !== null) {
@@ -361,7 +362,7 @@
                     >
                         <ListPlus size="16" /> Add to collection
                     </button>
-                    {#if collectionUuid && collectionUuid !== LIKES_UUID}
+                    {#if collectionUuid && collectionUuid !== LIKES_UUID && collectionUuid !== DOWNLOADS_UUID}
                         <button
                             class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-destructive hover:bg-muted text-left"
                             onclick={() => {

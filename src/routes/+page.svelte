@@ -10,6 +10,8 @@
     import Smile from "lucide-svelte/icons/smile"
     import Ghost from "lucide-svelte/icons/ghost"
     import Library from "lucide-svelte/icons/library"
+    import Download from "lucide-svelte/icons/download"
+    import FolderOpen from "lucide-svelte/icons/folder-open"
     import Shuffle from "lucide-svelte/icons/shuffle"
     import Button from "$lib/components/ui/button/button.svelte"
     import ProgressLoading from "$lib/components/progress-loading.svelte"
@@ -41,9 +43,12 @@
     import { viewStore, toggleCollectionTag } from "$lib/shared/view.svelte"
     import {
         collectionSamples,
+        DOWNLOADS_UUID,
         findCollection,
         removeSample,
     } from "$lib/shared/collections.svelte"
+    import { config } from "$lib/shared/config.svelte"
+    import { revealItemInDir } from "@tauri-apps/plugin-opener"
     import { dawSync, isDawTransportActive, toggleDawSyncedPlayback } from "$lib/shared/daw-sync.svelte"
     import type { PackAsset } from "$lib/splice/types"
 
@@ -309,9 +314,26 @@
                     onselect={fetchAssets}
                 />
             {:else}
-                <h2 class="flex-grow text-xl font-bold truncate">
-                    {activeCollection?.name ?? "Collection"}
-                </h2>
+                <div class="flex flex-grow items-center justify-between gap-3 min-w-0">
+                    <h2 class="text-xl font-bold truncate">
+                        {activeCollection?.name ?? "Collection"}
+                    </h2>
+                    {#if activeCollection?.uuid === DOWNLOADS_UUID && config.samples_dir}
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            class="h-8 gap-1.5 text-xs shrink-0"
+                            onclick={() => {
+                                if (config.samples_dir) {
+                                    void revealItemInDir(config.samples_dir).catch(() => {})
+                                }
+                            }}
+                        >
+                            <FolderOpen size="14" />
+                            Open folder
+                        </Button>
+                    {/if}
+                </div>
             {/if}
         </div>
 
@@ -564,11 +586,19 @@
                         <p class="font-bold text-xl">No matches</p>
                         <p class="text-sm">No sounds match the selected tags.</p>
                     {:else if emptyStateKind === "empty-collection"}
-                        <Library size="48" />
-                        <p class="font-bold text-xl">Empty collection</p>
-                        <p class="text-sm">
-                            Add sounds from Browse using the menu on each row.
-                        </p>
+                        {#if activeCollection?.uuid === DOWNLOADS_UUID}
+                            <Download size="48" />
+                            <p class="font-bold text-xl">No downloaded samples yet</p>
+                            <p class="text-sm">
+                                Click the download button or drag a sample to save it locally.
+                            </p>
+                        {:else}
+                            <Library size="48" />
+                            <p class="font-bold text-xl">Empty collection</p>
+                            <p class="text-sm">
+                                Add sounds from Browse using the menu on each row.
+                            </p>
+                        {/if}
                     {:else if emptyStateKind === "error"}
                         <Ghost size="48" />
                         <p class="font-bold text-xl">Something went wrong :/</p>
