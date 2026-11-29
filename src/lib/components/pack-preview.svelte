@@ -5,7 +5,7 @@
 
     const {
         pack,
-        side = "right",
+        side = "left",
         size = 12,
         class: className,
         onopenpack,
