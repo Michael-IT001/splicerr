@@ -37,6 +37,7 @@
     import { toast } from "$lib/shared/toasts.svelte"
     import { revealItemInDir } from "@tauri-apps/plugin-opener"
     import { openBrowse, openCollection, viewStore } from "$lib/shared/view.svelte"
+    import { closePackSamples, queryStore } from "$lib/shared/store.svelte"
 
     // Collection being edited in the Edit dialog, if any
     let editTarget = $state<{ uuid: string; name: string } | null>(null)
@@ -127,7 +128,12 @@
                 viewStore.mode === "browse" &&
                     "bg-white/[0.12] text-foreground shadow-inner"
             )}
-            onclick={openBrowse}
+            onclick={() => {
+                openBrowse()
+                if (queryStore.parent_asset_uuid) {
+                    closePackSamples()
+                }
+            }}
         >
             <Search size="16" class="flex-shrink-0" />
             Browse

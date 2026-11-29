@@ -6,6 +6,7 @@ import type {
     AssetSortType,
     ChordType,
     Key,
+    PackAsset,
     SampleAsset,
     SamplesSearchResponse,
     SortOrder,
@@ -87,6 +88,7 @@ export const queryStore = $state({
     page: 1,
     parent_asset_uuid: null as string | null,
     parent_asset_name: null as string | null,
+    parent_asset_pack: null as PackAsset | null,
     asset_category_slug: null as AssetCategorySlug | null,
     bpm: null as string | null,
     min_bpm: null as number | null,
@@ -119,14 +121,47 @@ export const storeCallbacks = $state({
 
 let currentQueryIdentity: string = ""
 
-export function openPackSamples(pack: { uuid?: string; name?: string } | null) {
-    const packName = pack?.name?.split("/").slice(-1)[0] ?? null
+type PreviousBrowseSnapshot = {
+    query: string
+    sort: AssetSortType
+    order: SortOrder
+    random_seed: string
+    tags: string[]
+    asset_category_slug: AssetCategorySlug | null
+    bpm: string | null
+    min_bpm: number | null
+    max_bpm: number | null
+    key: Key | null
+    chord_type: ChordType | null
+}
+
+let previousBrowseSnapshot: PreviousBrowseSnapshot | null = null
+
+export function openPackSamples(pack: PackAsset | null) {
+    if (!pack) return
+    if (!queryStore.parent_asset_uuid) {
+        previousBrowseSnapshot = {
+            query: queryStore.query,
+            sort: queryStore.sort,
+            order: queryStore.order,
+            random_seed: queryStore.random_seed,
+            tags: [...dataStore.tags],
+            asset_category_slug: queryStore.asset_category_slug,
+            bpm: queryStore.bpm,
+            min_bpm: queryStore.min_bpm,
+            max_bpm: queryStore.max_bpm,
+            key: queryStore.key,
+            chord_type: queryStore.chord_type,
+        }
+    }
+    const packName = pack.name?.split("/").slice(-1)[0] ?? null
     queryStore.page = 1
-    queryStore.query = pack?.uuid ? "" : packName?.split(/\s+/)[0] ?? ""
-    queryStore.parent_asset_uuid = pack?.uuid ?? null
+    queryStore.query = pack.uuid ? "" : packName?.split(/\s+/)[0] ?? ""
+    queryStore.parent_asset_uuid = pack.uuid ?? null
     queryStore.parent_asset_name = packName
-    queryStore.sort = pack?.uuid ? "name" : DEFAULT_SORT
-    queryStore.order = "ASC"
+    queryStore.parent_asset_pack = $state.snapshot(pack) as PackAsset
+    queryStore.sort = pack.uuid ? "popularity" : DEFAULT_SORT
+    queryStore.order = "DESC"
     queryStore.random_seed = randomSeed()
     dataStore.tags = []
     queryStore.asset_category_slug = null
@@ -138,21 +173,38 @@ export function openPackSamples(pack: { uuid?: string; name?: string } | null) {
     fetchAssets()
 }
 
-export function closePackSamples() {
+export function closePackSamples(options?: { restoreBrowse?: boolean }) {
+    const snap = options?.restoreBrowse ? previousBrowseSnapshot : null
+    previousBrowseSnapshot = null
     queryStore.page = 1
     queryStore.parent_asset_uuid = null
     queryStore.parent_asset_name = null
-    queryStore.query = ""
-    queryStore.sort = DEFAULT_SORT
-    queryStore.order = "DESC"
-    queryStore.random_seed = randomSeed()
-    dataStore.tags = []
-    queryStore.asset_category_slug = null
-    queryStore.bpm = null
-    queryStore.min_bpm = null
-    queryStore.max_bpm = null
-    queryStore.key = null
-    queryStore.chord_type = null
+    queryStore.parent_asset_pack = null
+    if (snap) {
+        queryStore.query = snap.query
+        queryStore.sort = snap.sort
+        queryStore.order = snap.order
+        queryStore.random_seed = snap.random_seed
+        dataStore.tags = snap.tags
+        queryStore.asset_category_slug = snap.asset_category_slug
+        queryStore.bpm = snap.bpm
+        queryStore.min_bpm = snap.min_bpm
+        queryStore.max_bpm = snap.max_bpm
+        queryStore.key = snap.key
+        queryStore.chord_type = snap.chord_type
+    } else {
+        queryStore.query = ""
+        queryStore.sort = DEFAULT_SORT
+        queryStore.order = "DESC"
+        queryStore.random_seed = randomSeed()
+        dataStore.tags = []
+        queryStore.asset_category_slug = null
+        queryStore.bpm = null
+        queryStore.min_bpm = null
+        queryStore.max_bpm = null
+        queryStore.key = null
+        queryStore.chord_type = null
+    }
     fetchAssets()
 }
 

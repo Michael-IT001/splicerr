@@ -1,7 +1,7 @@
 import { renderProfileKey } from "./stretch-profile.svelte"
 import { startDrag } from "@crabnebula/tauri-plugin-drag"
-import { join, appCacheDir } from "@tauri-apps/api/path"
-import { exists, create, mkdir } from "@tauri-apps/plugin-fs"
+import { join, dirname, appCacheDir } from "@tauri-apps/api/path"
+import { exists, create, mkdir, readDir, remove } from "@tauri-apps/plugin-fs"
 import { revealItemInDir } from "@tauri-apps/plugin-opener"
 import {
     saveDawStretchedSample,
@@ -394,6 +394,85 @@ export function downloadSample(
 }
 
 export const prefetchSampleDrag = downloadSample
+
+export async function revealDownloadedSample(sampleAsset: SampleAsset) {
+    const key = cacheKey(sampleAsset)
+    const col = downloadsCollection()
+    const path =
+        dragCache.get(key)?.path ??
+        col?.file_paths?.[sampleAsset.uuid]?.[0] ??
+        (await savedSamplePath(sampleAsset))
+
+    if (path && (await exists(path))) {
+        await revealItemInDir(path).catch(() => {})
+        return
+    }
+
+    clearSampleDownloadState(sampleAsset.uuid)
+    removeDownloadedSample(sampleAsset.uuid)
+    bumpState()
+    toast({
+        title: "File not found on disk",
+        description: "Removed from Downloads.",
+        variant: "destructive",
+    })
+}
+
+export async function deleteDownloadedSample(sampleAsset: SampleAsset) {
+    const key = cacheKey(sampleAsset)
+    const col = downloadsCollection()
+    const paths = new Set<string>()
+
+    const cached = dragCache.get(key)?.path
+    if (cached) paths.add(cached)
+    for (const p of col?.file_paths?.[sampleAsset.uuid] ?? []) {
+        if (p) paths.add(p)
+    }
+    const currentPath = await savedSamplePath(sampleAsset)
+    if (currentPath) paths.add(currentPath)
+
+    const parentDirs = new Set<string>()
+    let deletedAny = false
+    for (const p of paths) {
+        try {
+            if (await exists(p)) {
+                await remove(p)
+                deletedAny = true
+                parentDirs.add(await dirname(p))
+            }
+        } catch (e) {
+            console.error("⚠️ Failed deleting downloaded sample", p, e)
+        }
+    }
+
+    // Remove now-empty pack subdirectories inside Samples Directory so no empty shells remain.
+    const rootDir = config.samples_dir?.replace(/[\\/]+$/, "")
+    for (const dir of parentDirs) {
+        const normalized = dir.replace(/[\\/]+$/, "")
+        if (!rootDir || normalized === rootDir) continue
+        try {
+            const entries = await readDir(dir)
+            const meaningful = entries.filter((entry) => entry.name !== ".DS_Store")
+            if (meaningful.length === 0) {
+                await remove(dir, { recursive: true })
+            }
+        } catch {
+            // Non-fatal if folder is in use or already gone.
+        }
+    }
+
+    clearSampleDownloadState(sampleAsset.uuid)
+    removeDownloadedSample(sampleAsset.uuid)
+    bumpState()
+
+    const displayName = sampleAsset.name.split("/").slice(-1)[0]
+    toast({
+        title: deletedAny ? "Download deleted" : "Removed from Downloads",
+        description: displayName,
+        variant: "destructive",
+        duration: 3000,
+    })
+}
 
 export async function revealOrDownloadSample(sampleAsset: SampleAsset) {
     if (!isSamplesDirValid()) {

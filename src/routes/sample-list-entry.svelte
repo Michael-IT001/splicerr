@@ -22,11 +22,14 @@
     import { assetIcons } from "$lib/shared/icons.svelte"
     import {
         checkSampleDownloadedOnDisk,
+        deleteDownloadedSample,
         handleSampleDrag,
         isSampleDownloaded,
         isSampleDownloading,
+        revealDownloadedSample,
         revealOrDownloadSample,
     } from "$lib/shared/drag.svelte"
+    import { openUrl } from "@tauri-apps/plugin-opener"
     import {
         dawSync,
         isDawTransportActive,
@@ -37,6 +40,8 @@
     import Plus from "lucide-svelte/icons/plus"
     import Check from "lucide-svelte/icons/check"
     import Download from "lucide-svelte/icons/download"
+    import ExternalLink from "lucide-svelte/icons/external-link"
+    import FolderOpen from "lucide-svelte/icons/folder-open"
     import Heart from "lucide-svelte/icons/heart"
     import Ellipsis from "lucide-svelte/icons/ellipsis"
     import ChevronLeft from "lucide-svelte/icons/chevron-left"
@@ -137,6 +142,11 @@
     })
 
     const pack = $derived(sampleAsset.parents.items[0])
+    const packSpliceUrl = $derived(
+        pack?.permalink_base_url && pack?.permalink_slug
+            ? `https://splice.com/sounds/packs/${pack.permalink_base_url}/${pack.permalink_slug}`
+            : null
+    )
     const name = $derived(sampleAsset.name.split("/").slice(-1)[0])
     const waveformProgress = $derived.by(() => {
         if (!selected) return 0
@@ -362,7 +372,40 @@
                     >
                         <ListPlus size="16" /> Add to collection
                     </button>
+                    {#if packSpliceUrl}
+                        <button
+                            class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-muted text-left"
+                            onclick={() => {
+                                menuOpen = false
+                                void openUrl(packSpliceUrl)
+                            }}
+                        >
+                            <ExternalLink size="16" /> Open pack on Splice
+                        </button>
+                    {/if}
+                    {#if downloaded}
+                        <div class="border-t border-border my-1"></div>
+                        <button
+                            class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-muted text-left"
+                            onclick={() => {
+                                menuOpen = false
+                                void revealDownloadedSample(sampleAsset)
+                            }}
+                        >
+                            <FolderOpen size="16" /> Show in Finder
+                        </button>
+                        <button
+                            class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-destructive hover:bg-muted text-left"
+                            onclick={() => {
+                                menuOpen = false
+                                void deleteDownloadedSample(sampleAsset)
+                            }}
+                        >
+                            <Trash2 size="16" /> Delete download
+                        </button>
+                    {/if}
                     {#if collectionUuid && collectionUuid !== LIKES_UUID && collectionUuid !== DOWNLOADS_UUID}
+                        <div class="border-t border-border my-1"></div>
                         <button
                             class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-destructive hover:bg-muted text-left"
                             onclick={() => {

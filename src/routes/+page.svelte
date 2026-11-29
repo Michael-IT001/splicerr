@@ -18,6 +18,7 @@
     import Separator from "$lib/components/ui/separator/separator.svelte"
     import SortHeader from "$lib/components/sort-header.svelte"
     import ChevronDown from "lucide-svelte/icons/chevron-down"
+    import ChevronLeft from "lucide-svelte/icons/chevron-left"
     import { cn } from "$lib/utils"
     import AssetCategorySelect from "$lib/components/asset-category-select.svelte"
     import BpmSelect from "$lib/components/bpm-select.svelte"
@@ -202,11 +203,40 @@
         fetchAssets()
     }
 
+    let previousCollectionBeforePack = $state<{
+        collectionUuid: string
+        tagFilter: string[]
+    } | null>(null)
+
     const openPack = (pack: PackAsset) => {
+        if (!queryStore.parent_asset_uuid) {
+            previousCollectionBeforePack =
+                viewStore.mode === "collection" && viewStore.collectionUuid
+                    ? {
+                          collectionUuid: viewStore.collectionUuid,
+                          tagFilter: [...viewStore.tagFilter],
+                      }
+                    : null
+        }
         viewStore.mode = "browse"
         viewStore.collectionUuid = null
         viewStore.tagFilter = []
         openPackSamples(pack)
+    }
+
+    const leavePack = () => {
+        const prevCol = previousCollectionBeforePack
+        previousCollectionBeforePack = null
+        if (prevCol) {
+            queryStore.parent_asset_uuid = null
+            queryStore.parent_asset_name = null
+            queryStore.parent_asset_pack = null
+            viewStore.mode = "collection"
+            viewStore.collectionUuid = prevCol.collectionUuid
+            viewStore.tagFilter = prevCol.tagFilter
+            return
+        }
+        closePackSamples({ restoreBrowse: true })
     }
 
     const selectOrPlaySample = (sampleAsset: (typeof shownSamples)[number]) => {
@@ -290,6 +320,49 @@
         <CollectionsSidebar />
         <main class="flex min-h-0 flex-grow flex-col min-w-0">
     <div class="flex flex-shrink-0 flex-col px-5 pt-5 pb-3 gap-4">
+        {#if view.kind === "browse" && queryStore.parent_asset_pack}
+            {@const activePack = queryStore.parent_asset_pack}
+            {@const packTitle = activePack.name?.split("/").slice(-1)[0] ?? queryStore.parent_asset_name ?? "Pack"}
+            {@const packImg = activePack.files?.[0]?.url}
+            <div class="glass-panel flex items-center gap-3 rounded-[22px] p-3">
+                <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-9 rounded-full shrink-0 text-muted-foreground hover:text-foreground"
+                    title="Back"
+                    aria-label="Back"
+                    onclick={leavePack}
+                >
+                    <ChevronLeft size="20" />
+                </Button>
+                {#if packImg}
+                    <img
+                        src={packImg}
+                        alt={packTitle}
+                        class="size-16 rounded-xl border border-white/10 object-cover shadow-lg flex-shrink-0"
+                        draggable="false"
+                    />
+                {:else}
+                    <div class="size-16 rounded-xl border border-white/10 bg-white/[0.08] flex-shrink-0"></div>
+                {/if}
+                <div class="min-w-0 flex-grow">
+                    <div class="flex items-center gap-2">
+                        <span class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                            Pack
+                        </span>
+                        <span class="text-xs text-muted-foreground tabular-nums">
+                            {loading.assets
+                                ? "· Loading..."
+                                : `· ${dataStore.total_records.toLocaleString()} sounds`}
+                        </span>
+                    </div>
+                    <h2 class="truncate text-xl font-bold leading-tight text-foreground">
+                        {packTitle}
+                    </h2>
+                </div>
+            </div>
+        {/if}
+
         <div class="flex gap-3 justify-between items-center">
             {#if view.kind === "browse"}
                 <SearchInput
@@ -336,24 +409,6 @@
                 </div>
             {/if}
         </div>
-
-        {#if view.kind === "browse" && queryStore.parent_asset_name}
-            <div class="flex items-center gap-2 text-sm text-muted-foreground">
-                <span class="truncate">
-                    Pack: <span class="font-medium text-foreground"
-                        >{queryStore.parent_asset_name}</span
-                    >
-                </span>
-                <Button
-                    variant="ghost"
-                    size="sm"
-                    class="h-7 px-2"
-                    onclick={closePackSamples}
-                >
-                    Clear
-                </Button>
-            </div>
-        {/if}
 
         {#if view.kind === "browse"}
         {#if dataStore.tags.length > 0}
