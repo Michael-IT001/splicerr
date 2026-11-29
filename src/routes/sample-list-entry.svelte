@@ -11,11 +11,22 @@
     import { buttonVariants } from "$lib/components/ui/button/index.js"
     import * as Tooltip from "$lib/components/ui/tooltip/index.js"
     import LoaderCircle from "lucide-svelte/icons/loader-circle"
-    import { dataStore, toggleSearchTag, searchTagCount } from "$lib/shared/store.svelte"
+    import {
+        dataStore,
+        prefetchSamplePreview,
+        toggleSearchTag,
+        searchTagCount,
+    } from "$lib/shared/store.svelte"
     import { cn, formatKey } from "$lib/utils"
     import { loading } from "$lib/shared/loading.svelte"
     import { assetIcons } from "$lib/shared/icons.svelte"
-    import { handleSampleDrag, prefetchSampleDrag } from "$lib/shared/drag.svelte"
+    import {
+        checkSampleDownloadedOnDisk,
+        handleSampleDrag,
+        isSampleDownloaded,
+        isSampleDownloading,
+        revealOrDownloadSample,
+    } from "$lib/shared/drag.svelte"
     import {
         dawSync,
         isDawTransportActive,
@@ -25,6 +36,7 @@
     import * as Popover from "$lib/components/ui/popover"
     import Plus from "lucide-svelte/icons/plus"
     import Check from "lucide-svelte/icons/check"
+    import Download from "lucide-svelte/icons/download"
     import Heart from "lucide-svelte/icons/heart"
     import Ellipsis from "lucide-svelte/icons/ellipsis"
     import ChevronLeft from "lucide-svelte/icons/chevron-left"
@@ -62,8 +74,51 @@
 
     let menuOpen = $state(false)
     const liked = $derived(isLiked(sampleAsset.uuid))
+    const downloaded = $derived(isSampleDownloaded(sampleAsset))
+    const downloading = $derived(isSampleDownloading(sampleAsset))
     // Which view the three-dots popover shows: the root menu or the picker.
     let menuView = $state<"root" | "collections">("root")
+    let wasSelectedOnMouseDown = false
+    let hoverPrefetchTimer: number | null = null
+
+    $effect(() => {
+        checkSampleDownloadedOnDisk(sampleAsset)
+        return () => {
+            if (hoverPrefetchTimer !== null) {
+                window.clearTimeout(hoverPrefetchTimer)
+                hoverPrefetchTimer = null
+            }
+        }
+    })
+
+    const handleRowClick = (event: MouseEvent) => {
+        const target = event.target as HTMLElement | null
+        if (!target) return
+        if (target.closest('[role="presentation"],[aria-label="Waveform"],a')) {
+            return
+        }
+        const button = target.closest("button")
+        if (
+            button &&
+            button !== event.currentTarget &&
+            !button.hasAttribute("data-tooltip-trigger")
+        ) {
+            return
+        }
+
+        if (isDawTransportActive()) {
+            if (wasSelectedOnMouseDown) {
+                toggleDawSyncedPlayback()
+            } else {
+                setDawSyncedPlaybackEnabled(true)
+            }
+            return
+        }
+
+        playing
+            ? globalAudio.ref.pause()
+            : globalAudio.playSampleAsset(sampleAsset)
+    }
 
     const toggleInCollection = (colUuid: string) => {
         if (isSampleInCollection(colUuid, sampleAsset.uuid)) {
@@ -103,14 +158,13 @@
         return minutes + ":" + (seconds < 10 ? "0" : "") + seconds
     }
 
-    // Prepare the sample for dragging on press (not hover) so the native drag can
-    // start synchronously — doing the descramble/write inside dragstart crashes on
-    // macOS.
+    // Auditioning stays strictly in temporary cache; files are only written to
+    // the Samples Directory when the user explicitly clicks Download or drags.
 </script>
 
-<!-- The row prepares native dragging on press; its play/menu controls and the
-     scroll area's keyboard handler provide the keyboard actions. -->
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<!-- Clicking a row auditions from cache; native dragging or the Download button
+     explicitly saves the WAV into Samples Directory. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_click_events_have_key_events -->
 <div
     class={cn(
         "glass-row flex h-[72px] gap-4 items-center justify-between p-2 rounded-2xl focus:outline-none cursor-grab",
@@ -122,12 +176,28 @@
     tabindex="-1"
     role="group"
     aria-label={name}
-    onmousedown={() => {
-        globalAudio.selectSampleAsset(sampleAsset, false)
-        if (!dawSync.connected) {
-            prefetchSampleDrag(sampleAsset)
+    onmouseenter={() => {
+        if (dawSync.connected) return
+        if (hoverPrefetchTimer !== null) window.clearTimeout(hoverPrefetchTimer)
+        hoverPrefetchTimer = window.setTimeout(() => {
+            hoverPrefetchTimer = null
+            prefetchSamplePreview(sampleAsset)
+        }, 40)
+    }}
+    onmouseleave={() => {
+        if (hoverPrefetchTimer !== null) {
+            window.clearTimeout(hoverPrefetchTimer)
+            hoverPrefetchTimer = null
         }
     }}
+    onmousedown={() => {
+        wasSelectedOnMouseDown = selected
+        globalAudio.selectSampleAsset(sampleAsset, false)
+        if (!dawSync.connected) {
+            prefetchSamplePreview(sampleAsset)
+        }
+    }}
+    onclick={handleRowClick}
     ondragstart={(event) => handleSampleDrag(event, sampleAsset)}
 >
     <PackPreview {pack} size={11} {onopenpack} />
@@ -243,6 +313,29 @@
             onclick={() => toggleLike(sampleAsset)}
         >
             <Heart size="16" fill={liked ? "currentColor" : "none"} />
+        </Button>
+
+        <Button
+            variant="ghost"
+            size="icon"
+            class={cn(
+                "size-8",
+                downloaded ? "text-green-500" : "text-muted-foreground"
+            )}
+            title={downloading
+                ? "Downloading..."
+                : downloaded
+                  ? "Downloaded (click to reveal in folder)"
+                  : "Download sample"}
+            onclick={() => revealOrDownloadSample(sampleAsset)}
+        >
+            {#if downloading}
+                <LoaderCircle size="16" class="animate-spin" />
+            {:else if downloaded}
+                <Check size="16" />
+            {:else}
+                <Download size="16" />
+            {/if}
         </Button>
 
         <Popover.Root

@@ -25,8 +25,8 @@ import { stretchProfileFor, renderProfileKey } from "./stretch-profile.svelte"
 
 export const DEFAULT_SORT = "relevance"
 export const PER_PAGE = 50
-const MAX_DESCRAMBLED_BLOBS = 4
-const MAX_TRANSPOSED_BLOBS = 2
+const MAX_DESCRAMBLED_BLOBS = 40
+const MAX_TRANSPOSED_BLOBS = 20
 
 export const randomSeed = () =>
     Math.floor(Math.random() * Number.MAX_SAFE_INTEGER).toString()
@@ -301,27 +301,32 @@ async function runFetchAssets() {
 
 const previewDownloads = new Map<string, Promise<string>>()
 
-export function getDescrambledSampleURL(sampleAsset: SampleAsset): Promise<string> {
+export function getDescrambledSampleURL(
+    sampleAsset: SampleAsset,
+    options?: { silent?: boolean }
+): Promise<string> {
+    const existingBlobURL = touchMapEntry(
+        dataStore.descrambledSamples,
+        sampleAsset.uuid
+    )
+    if (existingBlobURL) {
+        return Promise.resolve(existingBlobURL)
+    }
     const existing = previewDownloads.get(sampleAsset.uuid)
-    if (existing) return existing
-    const pending = loadDescrambledSampleURL(sampleAsset).finally(() => {
+    if (existing) {
+        if (options?.silent) return existing
+        beginSampleOperation(sampleAsset.uuid)
+        return existing.finally(() => endSampleOperation(sampleAsset.uuid))
+    }
+    const pending = loadDescrambledSampleURL(sampleAsset, options?.silent ?? false).finally(() => {
         previewDownloads.delete(sampleAsset.uuid)
     })
     previewDownloads.set(sampleAsset.uuid, pending)
     return pending
 }
 
-async function loadDescrambledSampleURL(sampleAsset: SampleAsset) {
-    const existingBlobURL = touchMapEntry(
-        dataStore.descrambledSamples,
-        sampleAsset.uuid
-    )
-    if (existingBlobURL) {
-        console.info("✔️ Reusing descrambled sample blob")
-        return existingBlobURL
-    }
-
-    beginSampleOperation(sampleAsset.uuid)
+async function loadDescrambledSampleURL(sampleAsset: SampleAsset, silent: boolean) {
+    if (!silent) beginSampleOperation(sampleAsset.uuid)
 
     // A failing fetch/descramble must still clear the loading flag, otherwise the
     // sample stays stuck "loading" forever (endless spinner) and every later play
@@ -360,7 +365,7 @@ async function loadDescrambledSampleURL(sampleAsset: SampleAsset) {
 
         return blobURL
     } finally {
-        endSampleOperation(sampleAsset.uuid)
+        if (!silent) endSampleOperation(sampleAsset.uuid)
     }
 }
 
@@ -429,12 +434,30 @@ export function freeDescrambledSample(uuid: string) {
  */
 const previewRenders = new Map<string, Promise<string>>()
 
-export function getTransposedSampleURL(sampleAsset: SampleAsset, semitones: number): Promise<string> {
+export function getTransposedSampleURL(
+    sampleAsset: SampleAsset,
+    semitones: number,
+    options?: { silent?: boolean }
+): Promise<string> {
     const key = `${sampleAsset.uuid}:${semitones}:${renderProfileKey(sampleAsset)}`
+    const existingBlob = touchMapEntry(dataStore.transposedSamples, key)
+    if (existingBlob) {
+        return Promise.resolve(existingBlob)
+    }
     const existing = previewRenders.get(key)
-    if (existing) return existing
+    if (existing) {
+        if (options?.silent) return existing
+        beginSampleOperation(sampleAsset.uuid)
+        return existing.finally(() => endSampleOperation(sampleAsset.uuid))
+    }
     const profile = stretchProfileFor(sampleAsset)
-    const pending = loadTransposedSampleURL(sampleAsset, semitones, key, profile).finally(() => {
+    const pending = loadTransposedSampleURL(
+        sampleAsset,
+        semitones,
+        key,
+        profile,
+        options?.silent ?? false
+    ).finally(() => {
         previewRenders.delete(key)
     })
     previewRenders.set(key, pending)
@@ -442,19 +465,16 @@ export function getTransposedSampleURL(sampleAsset: SampleAsset, semitones: numb
 }
 
 async function loadTransposedSampleURL(
-    sampleAsset: SampleAsset, semitones: number, cacheKey: string,
-    profile: ReturnType<typeof stretchProfileFor>
+    sampleAsset: SampleAsset,
+    semitones: number,
+    cacheKey: string,
+    profile: ReturnType<typeof stretchProfileFor>,
+    silent: boolean
 ) {
-    const existing = touchMapEntry(dataStore.transposedSamples, cacheKey)
-    if (existing) {
-        console.info("✔️ Reusing transposed sample blob")
-        return existing
-    }
-
-    beginSampleOperation(sampleAsset.uuid)
+    if (!silent) beginSampleOperation(sampleAsset.uuid)
 
     try {
-        const descrambledURL = await getDescrambledSampleURL(sampleAsset)
+        const descrambledURL = await getDescrambledSampleURL(sampleAsset, { silent })
         const buffer = await decodeAudioFromURL(descrambledURL)
         const { wavData } = await renderAudioBufferToWav(buffer, {
             semitones,
@@ -471,15 +491,26 @@ async function loadTransposedSampleURL(
         console.info(`🎚️ Created transposed sample blob (${semitones} st)`)
         return blobURL
     } finally {
-        endSampleOperation(sampleAsset.uuid)
+        if (!silent) endSampleOperation(sampleAsset.uuid)
     }
 }
 
 /** Picks the right playback URL for a sample given the current transpose settings. */
-export async function getPlaybackSampleURL(sampleAsset: SampleAsset) {
+export async function getPlaybackSampleURL(
+    sampleAsset: SampleAsset,
+    options?: { silent?: boolean }
+) {
     const semitones = semitonesFor(sampleAsset)
-    if (!semitones) return await getDescrambledSampleURL(sampleAsset)
-    return await getTransposedSampleURL(sampleAsset, semitones)
+    if (!semitones) return await getDescrambledSampleURL(sampleAsset, options)
+    return await getTransposedSampleURL(sampleAsset, semitones, options)
+}
+
+/**
+ * Warms the in-memory preview blob cache without writing anything to disk or
+ * flashing loading spinners, so clicking/auditioning starts immediately.
+ */
+export function prefetchSamplePreview(sampleAsset: SampleAsset) {
+    void getPlaybackSampleURL(sampleAsset, { silent: true }).catch(() => {})
 }
 
 /** Drops every cached pitch-shifted blob (e.g. after transpose settings change). */

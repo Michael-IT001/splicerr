@@ -5,6 +5,7 @@ import {
     dataStore,
     freeDescrambledSample,
     getPlaybackSampleURL,
+    prefetchSamplePreview,
 } from "$lib/shared/store.svelte"
 
 let prevVolume = 0.8
@@ -75,6 +76,10 @@ export const globalAudio = $state({
             this.ref.currentTime = Math.max(0, from)
             this.ref.loop = sampleAsset.asset_category_slug === "loop" && config.repeat_audio
             await this.ref.play()
+            const index = dataStore.sampleAssets.findIndex((s) => s.uuid === sampleAsset.uuid)
+            if (index >= 0 && dataStore.sampleAssets[index + 1]) {
+                prefetchSamplePreview(dataStore.sampleAssets[index + 1])
+            }
         } catch (error) {
             if (generation !== playbackGeneration) return
             this.loading = false
