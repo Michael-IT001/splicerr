@@ -395,12 +395,55 @@ let latestFetch = 0
 let activeSearch: { key: string; promise: Promise<void> } | null = null
 let retryPage: { identity: string; page: number } | null = null
 
-export function fetchAssets() {
+type CachedQueryResult = {
+    items: SampleAsset[]
+    tag_summary: TagSummaryEntry[]
+    total_records: number
+    total_pages: number
+    cachedAt: number
+}
+const MAX_CACHED_QUERY_RESULTS = 8
+const QUERY_CACHE_TTL_MS = 5 * 60 * 1000
+const queryResultCache = new Map<string, CachedQueryResult>()
+
+function storeQueryResultCache(identity: string, entry: CachedQueryResult) {
+    queryResultCache.delete(identity)
+    queryResultCache.set(identity, entry)
+    while (queryResultCache.size > MAX_CACHED_QUERY_RESULTS) {
+        const oldest = queryResultCache.keys().next().value
+        if (oldest !== undefined) queryResultCache.delete(oldest)
+        else break
+    }
+}
+
+export function fetchAssets(options?: {
+    preserveScroll?: boolean
+    preferCache?: boolean
+}) {
     const identity = JSON.stringify(queryIdentity)
     const page = identity !== currentQueryIdentity ? 1 : retryPage?.identity === identity ? retryPage.page : queryStore.page
+
+    if (options?.preferCache && page === 1) {
+        const cached = queryResultCache.get(identity)
+        if (cached && Date.now() - cached.cachedAt < QUERY_CACHE_TTL_MS) {
+            latestFetch++
+            dataStore.sampleAssets = cached.items
+            dataStore.tag_summary = cached.tag_summary
+            dataStore.total_records = cached.total_records
+            dataStore.total_pages = cached.total_pages
+            currentQueryIdentity = identity
+            queryStore.page = 1
+            retryPage = null
+            loading.assets = false
+            loading.beforeFirstLoad = false
+            loading.fetchError = null
+            return Promise.resolve()
+        }
+    }
+
     const key = `${identity}:${page}`
     if (activeSearch?.key === key) return activeSearch.promise
-    const promise = runFetchAssets().finally(() => {
+    const promise = runFetchAssets(options?.preserveScroll ?? false).finally(() => {
         if (activeSearch?.promise === promise) activeSearch = null
     })
     activeSearch = { key, promise }
@@ -415,14 +458,16 @@ export function fetchNextPage() {
     return fetchAssets()
 }
 
-async function runFetchAssets() {
+async function runFetchAssets(preserveScroll = false) {
     const identityBeforeFetch = JSON.stringify(queryIdentity)
     const identity = JSON.parse(identityBeforeFetch)
     const replacingQuery = identityBeforeFetch !== currentQueryIdentity
     if (replacingQuery) {
         queryStore.page = 1
         retryPage = null
-        storeCallbacks.onbeforedataupdate?.()
+        if (!preserveScroll) {
+            storeCallbacks.onbeforedataupdate?.()
+        }
     }
     const page = retryPage?.identity === identityBeforeFetch ? retryPage.page : queryStore.page
     const request = ++latestFetch
@@ -473,6 +518,15 @@ async function runFetchAssets() {
         retryPage = null
         dataStore.total_records = searchResult.response_metadata.records
         dataStore.total_pages = searchResult.items.length === 0 ? page : searchResult.pagination_metadata.totalPages
+        if (page === 1 && incoming.length > 0) {
+            storeQueryResultCache(identityBeforeFetch, {
+                items: [...dataStore.sampleAssets],
+                tag_summary: [...searchResult.tag_summary],
+                total_records: dataStore.total_records,
+                total_pages: dataStore.total_pages,
+                cachedAt: Date.now(),
+            })
+        }
         if (page === 1 && isDefaultBrowseState() && incoming.length > 0) {
             saveStartupCache(
                 incoming,

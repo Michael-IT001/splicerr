@@ -29,15 +29,17 @@
         LIKES_UUID,
         DOWNLOADS_UUID,
     } from "$lib/shared/collections.svelte"
-    import { syncDownloadsWithDisk } from "$lib/shared/drag.svelte"
     import {
         exportCollectionToZip,
         exportState,
     } from "$lib/shared/export.svelte"
     import { toast } from "$lib/shared/toasts.svelte"
     import { revealItemInDir } from "@tauri-apps/plugin-opener"
-    import { openBrowse, openCollection, viewStore } from "$lib/shared/view.svelte"
-    import { closePackSamples, queryStore } from "$lib/shared/store.svelte"
+    import { viewStore } from "$lib/shared/view.svelte"
+    import {
+        navigateToBrowse,
+        navigateToCollection,
+    } from "$lib/shared/history.svelte"
 
     // Collection being edited in the Edit dialog, if any
     let editTarget = $state<{ uuid: string; name: string } | null>(null)
@@ -65,7 +67,7 @@
             viewStore.mode === "collection" &&
             viewStore.collectionUuid === deleteTarget.uuid
         ) {
-            openBrowse()
+            navigateToBrowse()
         }
         const name = deleteTarget.name
         deleteCollection(deleteTarget.uuid)
@@ -128,12 +130,7 @@
                 viewStore.mode === "browse" &&
                     "bg-white/[0.12] text-foreground shadow-inner"
             )}
-            onclick={() => {
-                openBrowse()
-                if (queryStore.parent_asset_uuid) {
-                    closePackSamples()
-                }
-            }}
+            onclick={() => navigateToBrowse()}
         >
             <Search size="16" class="flex-shrink-0" />
             Browse
@@ -145,10 +142,7 @@
                     viewStore.collectionUuid === DOWNLOADS_UUID &&
                     "bg-white/[0.12] text-foreground shadow-inner"
             )}
-            onclick={() => {
-                void syncDownloadsWithDisk()
-                void openCollection(DOWNLOADS_UUID)
-            }}
+            onclick={() => navigateToCollection(DOWNLOADS_UUID)}
         >
             <Download size="16" class="flex-shrink-0" />
             <span class="truncate flex-grow">Downloads</span>
@@ -188,7 +182,7 @@
                     >
                         <button
                             class="flex items-center gap-2 flex-grow min-w-0 text-left"
-                            onclick={() => openCollection(LIKES_UUID)}
+                            onclick={() => navigateToCollection(LIKES_UUID)}
                         >
                             <Heart size="16" class="flex-shrink-0" />
                             <span class="truncate flex-grow">Likes</span>
@@ -216,7 +210,7 @@
                 >
                     <button
                         class="flex items-center gap-2 flex-grow min-w-0 text-left"
-                        onclick={() => openCollection(collection.uuid)}
+                        onclick={() => navigateToCollection(collection.uuid)}
                     >
                         <Library size="16" class="flex-shrink-0" />
                         <span class="truncate flex-grow">

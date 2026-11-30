@@ -19,6 +19,7 @@
     import SortHeader from "$lib/components/sort-header.svelte"
     import ChevronDown from "lucide-svelte/icons/chevron-down"
     import ChevronLeft from "lucide-svelte/icons/chevron-left"
+    import ChevronRight from "lucide-svelte/icons/chevron-right"
     import { cn } from "$lib/utils"
     import AssetCategorySelect from "$lib/components/asset-category-select.svelte"
     import BpmSelect from "$lib/components/bpm-select.svelte"
@@ -36,12 +37,22 @@
         markStartupInteracted,
         DEFAULT_SORT,
         randomSeed,
-        openPackSamples,
-        closePackSamples,
         fetchNextPage,
         prefetchVisibleSamples,
         toggleSearchTag,
     } from "$lib/shared/store.svelte"
+    import {
+        backLabel,
+        bindHistoryScroll,
+        canGoBack,
+        canGoForward,
+        forwardLabel,
+        goBack,
+        goForward,
+        initNavigationHistory,
+        navigateToPack,
+        recordBrowseNavigation,
+    } from "$lib/shared/history.svelte"
     import { warmupAudioRenderWorker } from "$lib/shared/audio-render-worker-client"
     import KeySelect from "$lib/components/key-select.svelte"
     import CollectionsSidebar from "$lib/components/collections-sidebar.svelte"
@@ -207,40 +218,13 @@
         fetchAssets()
     }
 
-    let previousCollectionBeforePack = $state<{
-        collectionUuid: string
-        tagFilter: string[]
-    } | null>(null)
-
     const openPack = (pack: PackAsset) => {
-        if (!queryStore.parent_asset_uuid) {
-            previousCollectionBeforePack =
-                viewStore.mode === "collection" && viewStore.collectionUuid
-                    ? {
-                          collectionUuid: viewStore.collectionUuid,
-                          tagFilter: [...viewStore.tagFilter],
-                      }
-                    : null
-        }
-        viewStore.mode = "browse"
-        viewStore.collectionUuid = null
-        viewStore.tagFilter = []
-        openPackSamples(pack)
+        navigateToPack(pack)
     }
 
-    const leavePack = () => {
-        const prevCol = previousCollectionBeforePack
-        previousCollectionBeforePack = null
-        if (prevCol) {
-            queryStore.parent_asset_uuid = null
-            queryStore.parent_asset_name = null
-            queryStore.parent_asset_pack = null
-            viewStore.mode = "collection"
-            viewStore.collectionUuid = prevCol.collectionUuid
-            viewStore.tagFilter = prevCol.tagFilter
-            return
-        }
-        closePackSamples({ restoreBrowse: true })
+    const submitBrowseFilter = () => {
+        recordBrowseNavigation()
+        void fetchAssets()
     }
 
     const selectOrPlaySample = (sampleAsset: (typeof shownSamples)[number]) => {
@@ -339,6 +323,37 @@
         }
         viewport.addEventListener("scroll", onScroll, { passive: true })
 
+        bindHistoryScroll(
+            () => viewportRef?.scrollTop ?? 0,
+            (top) => {
+                void tick().then(() => {
+                    viewportRef?.scrollTo({ top, behavior: "auto" })
+                })
+            }
+        )
+        initNavigationHistory()
+
+        const onWindowKeyDown = (event: KeyboardEvent) => {
+            if ((event.metaKey && event.key === "[") || (event.altKey && event.key === "ArrowLeft")) {
+                event.preventDefault()
+                void goBack()
+            } else if ((event.metaKey && event.key === "]") || (event.altKey && event.key === "ArrowRight")) {
+                event.preventDefault()
+                void goForward()
+            }
+        }
+        const onWindowMouseUp = (event: MouseEvent) => {
+            if (event.button === 3) {
+                event.preventDefault()
+                void goBack()
+            } else if (event.button === 4) {
+                event.preventDefault()
+                void goForward()
+            }
+        }
+        window.addEventListener("keydown", onWindowKeyDown)
+        window.addEventListener("mouseup", onWindowMouseUp)
+
         searchInputRef.focus()
 
         // Hydrate cached default Browse snapshot synchronously (< 5ms) so
@@ -353,6 +368,8 @@
                 clearTimeout(visiblePrefetchTimer)
                 visiblePrefetchTimer = null
             }
+            window.removeEventListener("keydown", onWindowKeyDown)
+            window.removeEventListener("mouseup", onWindowMouseUp)
             viewport.removeEventListener("scroll", onScroll)
             storeCallbacks.onbeforedataupdate = null
             storeCallbacks.onbeforetagsupdate = null
@@ -365,21 +382,85 @@
         <CollectionsSidebar />
         <main class="flex min-h-0 flex-grow flex-col min-w-0">
     <div class="flex flex-shrink-0 flex-col px-5 pt-5 pb-3 gap-4">
+        <div class="flex gap-3 justify-between items-center">
+            <!-- Feature: Persistent Splice-style Back/Forward history controls
+                 pinned to the top-left on every screen (Browse, Pack, Downloads,
+                 Likes, Collections) so users can step freely back and forth. -->
+            <div class="flex items-center gap-1 flex-shrink-0">
+                <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-9 rounded-full bg-white/[0.06] text-muted-foreground hover:bg-white/[0.14] hover:text-foreground disabled:opacity-30"
+                    disabled={!canGoBack()}
+                    title={backLabel()}
+                    aria-label={backLabel()}
+                    onclick={() => void goBack()}
+                >
+                    <ChevronLeft size="18" />
+                </Button>
+                <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-9 rounded-full bg-white/[0.06] text-muted-foreground hover:bg-white/[0.14] hover:text-foreground disabled:opacity-30"
+                    disabled={!canGoForward()}
+                    title={forwardLabel()}
+                    aria-label={forwardLabel()}
+                    onclick={() => void goForward()}
+                >
+                    <ChevronRight size="18" />
+                </Button>
+            </div>
+            {#if view.kind === "browse"}
+                <SearchInput
+                    bind:value={queryStore.query}
+                    onsubmit={submitBrowseFilter}
+                    class="max-w-[720px] flex-grow"
+                    bind:inputRef={searchInputRef}
+                />
+                <KeySelect
+                    bind:key={queryStore.key}
+                    bind:chord_type={queryStore.chord_type}
+                    onselect={submitBrowseFilter}
+                />
+                <BpmSelect
+                    bind:bpm={queryStore.bpm}
+                    bind:min_bpm={queryStore.min_bpm}
+                    bind:max_bpm={queryStore.max_bpm}
+                    onsubmit={submitBrowseFilter}
+                />
+                <AssetCategorySelect
+                    bind:asset_category_slug={queryStore.asset_category_slug}
+                    onselect={submitBrowseFilter}
+                />
+            {:else}
+                <div class="flex flex-grow items-center justify-between gap-3 min-w-0">
+                    <h2 class="text-xl font-bold truncate">
+                        {activeCollection?.name ?? "Collection"}
+                    </h2>
+                    {#if activeCollection?.uuid === DOWNLOADS_UUID && config.samples_dir}
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            class="h-8 gap-1.5 text-xs shrink-0"
+                            onclick={() => {
+                                if (config.samples_dir) {
+                                    void revealItemInDir(config.samples_dir).catch(() => {})
+                                }
+                            }}
+                        >
+                            <FolderOpen size="14" />
+                            Open folder
+                        </Button>
+                    {/if}
+                </div>
+            {/if}
+        </div>
+
         {#if view.kind === "browse" && queryStore.parent_asset_pack}
             {@const activePack = queryStore.parent_asset_pack}
             {@const packTitle = activePack.name?.split("/").slice(-1)[0] ?? queryStore.parent_asset_name ?? "Pack"}
             {@const packImg = activePack.files?.[0]?.url}
-            <div class="glass-panel flex items-center gap-3 rounded-[22px] p-3">
-                <Button
-                    variant="ghost"
-                    size="icon"
-                    class="size-9 rounded-full shrink-0 text-muted-foreground hover:text-foreground"
-                    title="Back"
-                    aria-label="Back"
-                    onclick={leavePack}
-                >
-                    <ChevronLeft size="20" />
-                </Button>
+            <div class="glass-panel flex items-center gap-3.5 rounded-[22px] p-3">
                 {#if packImg}
                     <img
                         src={packImg}
@@ -407,53 +488,6 @@
                 </div>
             </div>
         {/if}
-
-        <div class="flex gap-3 justify-between items-center">
-            {#if view.kind === "browse"}
-                <SearchInput
-                    bind:value={queryStore.query}
-                    onsubmit={fetchAssets}
-                    class="max-w-[720px] flex-grow"
-                    bind:inputRef={searchInputRef}
-                />
-                <KeySelect
-                    bind:key={queryStore.key}
-                    bind:chord_type={queryStore.chord_type}
-                    onselect={fetchAssets}
-                />
-                <BpmSelect
-                    bind:bpm={queryStore.bpm}
-                    bind:min_bpm={queryStore.min_bpm}
-                    bind:max_bpm={queryStore.max_bpm}
-                    onsubmit={fetchAssets}
-                />
-                <AssetCategorySelect
-                    bind:asset_category_slug={queryStore.asset_category_slug}
-                    onselect={fetchAssets}
-                />
-            {:else}
-                <div class="flex flex-grow items-center justify-between gap-3 min-w-0">
-                    <h2 class="text-xl font-bold truncate">
-                        {activeCollection?.name ?? "Collection"}
-                    </h2>
-                    {#if activeCollection?.uuid === DOWNLOADS_UUID && config.samples_dir}
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            class="h-8 gap-1.5 text-xs shrink-0"
-                            onclick={() => {
-                                if (config.samples_dir) {
-                                    void revealItemInDir(config.samples_dir).catch(() => {})
-                                }
-                            }}
-                        >
-                            <FolderOpen size="14" />
-                            Open folder
-                        </Button>
-                    {/if}
-                </div>
-            {/if}
-        </div>
 
         {#if view.kind === "browse"}
         {#if dataStore.tags.length > 0}
