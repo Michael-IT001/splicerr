@@ -129,7 +129,19 @@
             globalAudio.loading = true
             // TODO: Move into list component
         }}
+        oncanplay={() => {
+            globalAudio.loading = false
+        }}
         oncanplaythrough={() => {
+            globalAudio.loading = false
+        }}
+        onplaying={() => {
+            globalAudio.loading = false
+        }}
+        onerror={() => {
+            globalAudio.loading = false
+        }}
+        onemptied={() => {
             globalAudio.loading = false
         }}
     ></audio>

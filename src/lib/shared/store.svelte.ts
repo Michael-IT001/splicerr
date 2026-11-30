@@ -15,10 +15,17 @@ import type {
 } from "$lib/splice/types"
 import { globalAudio } from "./audio.svelte"
 import { loading, beginSampleOperation, endSampleOperation } from "./loading.svelte"
-import { fetch as tauriFetch } from "@tauri-apps/plugin-http"
+import {
+    fastFetchBytes,
+    FastFetchHttpError,
+    getSampleAudioUrl,
+} from "./fast-fetch"
 import { semitonesFor } from "./transpose.svelte"
-import { decodeAudioFromURL } from "./wav"
-import { renderAudioBufferToWav } from "$lib/shared/audio-render-worker-client"
+import { decodeAudioFromArrayBuffer, decodeAudioFromURL } from "./wav"
+import {
+    isAudioRenderWorkerIdle,
+    renderAudioBufferToWav,
+} from "$lib/shared/audio-render-worker-client"
 
 import { normalizeSearchQuery } from "./search"
 
@@ -26,8 +33,116 @@ import { stretchProfileFor, renderProfileKey } from "./stretch-profile.svelte"
 
 export const DEFAULT_SORT = "relevance"
 export const PER_PAGE = 50
-const MAX_DESCRAMBLED_BLOBS = 40
-const MAX_TRANSPOSED_BLOBS = 20
+const MAX_DESCRAMBLED_BLOBS = 80
+const MAX_DESCRAMBLED_BYTES_CACHE = 24
+const MAX_TRANSPOSED_BLOBS = 32
+const MAX_PREFETCH_CONCURRENCY = 6
+const STARTUP_CACHE_KEY = "splicerr:startup_browse_v1"
+const STARTUP_CACHE_MAX_AGE_MS = 12 * 60 * 60 * 1000
+
+const descrambledBytesCache = new Map<string, Uint8Array>()
+let startupHydrated = false
+let startupUserInteracted = false
+
+export function markStartupInteracted() {
+    startupUserInteracted = true
+}
+
+function isDefaultBrowseState(): boolean {
+    return (
+        !queryStore.parent_asset_uuid &&
+        normalizeSearchQuery(queryStore.query) === "" &&
+        queryStore.sort === DEFAULT_SORT &&
+        queryStore.order === "DESC" &&
+        dataStore.tags.length === 0 &&
+        queryStore.asset_category_slug === null &&
+        !queryStore.bpm?.trim() &&
+        queryStore.min_bpm === null &&
+        queryStore.max_bpm === null &&
+        queryStore.key === null &&
+        queryStore.chord_type === null
+    )
+}
+
+function saveStartupCache(
+    items: SampleAsset[],
+    tagSummary: TagSummaryEntry[],
+    totalRecords: number,
+    totalPages: number
+) {
+    if (typeof localStorage === "undefined" || items.length === 0) return
+    try {
+        localStorage.setItem(
+            STARTUP_CACHE_KEY,
+            JSON.stringify({
+                savedAt: Date.now(),
+                items: items.slice(0, PER_PAGE),
+                tag_summary: tagSummary,
+                total_records: totalRecords,
+                total_pages: totalPages,
+            })
+        )
+    } catch {
+        // ignore quota errors
+    }
+}
+
+/**
+ * Restores the last default Browse snapshot synchronously on app launch
+ * (Stale-While-Revalidate) so the list, cached waveforms, and local SSD
+ * previews are immediately playable before Cloudflare handshake completes.
+ */
+export function hydrateStartupCache(): boolean {
+    if (
+        typeof localStorage === "undefined" ||
+        dataStore.sampleAssets.length > 0 ||
+        !isDefaultBrowseState()
+    ) {
+        return false
+    }
+    try {
+        const raw = localStorage.getItem(STARTUP_CACHE_KEY)
+        if (!raw) return false
+        const parsed = JSON.parse(raw) as {
+            savedAt?: number
+            items?: SampleAsset[]
+            tag_summary?: TagSummaryEntry[]
+            total_records?: number
+            total_pages?: number
+        }
+        if (
+            !parsed?.savedAt ||
+            Date.now() - parsed.savedAt > STARTUP_CACHE_MAX_AGE_MS ||
+            !Array.isArray(parsed.items) ||
+            parsed.items.length === 0
+        ) {
+            return false
+        }
+        dataStore.sampleAssets = parsed.items
+        dataStore.tag_summary = Array.isArray(parsed.tag_summary)
+            ? parsed.tag_summary
+            : []
+        dataStore.total_records = parsed.total_records ?? parsed.items.length
+        dataStore.total_pages = parsed.total_pages ?? 1
+        for (const entry of dataStore.tag_summary) {
+            dataStore.tagLabels[entry.tag.uuid] = entry.tag.label
+            if (entry.tag.taxonomy) {
+                dataStore.tagTaxonomies[entry.tag.uuid] = entry.tag.taxonomy.name
+            }
+        }
+        for (const asset of parsed.items) {
+            for (const tag of asset.tags ?? []) {
+                dataStore.tagLabels[tag.uuid] = tag.label
+            }
+        }
+        loading.beforeFirstLoad = false
+        startupHydrated = true
+        startupUserInteracted = false
+        return true
+    } catch {
+        return false
+    }
+}
 
 export const randomSeed = () =>
     Math.floor(Math.random() * Number.MAX_SAFE_INTEGER).toString()
@@ -208,13 +323,40 @@ export function closePackSamples(options?: { restoreBrowse?: boolean }) {
     fetchAssets()
 }
 
-async function fetchBinaryResponse(url: string, signal?: AbortSignal) {
+async function fetchSampleRawBytes(
+    sampleAsset: SampleAsset,
+    signal?: AbortSignal
+): Promise<Uint8Array> {
+    let url = getSampleAudioUrl(sampleAsset)
+    if (!url) {
+        const refreshed = await refreshSampleUrl(sampleAsset)
+        if (refreshed) {
+            url = getSampleAudioUrl(sampleAsset)
+        }
+    }
+    if (!url) {
+        throw new Error("Sample has no downloadable audio URL")
+    }
+
     try {
-        return await window.fetch(url, { signal })
+        return await fastFetchBytes(url, signal)
     } catch (err) {
         if (signal?.aborted) throw err
-        console.info("🌐 Browser fetch failed, falling back to Tauri HTTP", err)
-        return await tauriFetch(url, { signal })
+        if (err instanceof FastFetchHttpError) {
+            // The presigned url likely expired mid-session. Re-resolve it from
+            // the parent pack and retry once before giving up.
+            const refreshed = await refreshSampleUrl(sampleAsset)
+            if (refreshed) {
+                const freshUrl = getSampleAudioUrl(sampleAsset)
+                if (freshUrl) {
+                    return await fastFetchBytes(freshUrl, signal)
+                }
+            }
+            throw new Error(
+                `Sample fetch failed (${err.message}) — the CDN url is likely expired`
+            )
+        }
+        throw err
     }
 }
 
@@ -306,13 +448,23 @@ async function runFetchAssets() {
             return true
         })
         if (replace) {
-            for (const asset of dataStore.sampleAssets) {
-                if (!seen.has(asset.uuid) && asset.uuid !== globalAudio.currentAsset?.uuid) {
-                    freeDescrambledSample(asset.uuid)
+            if (startupHydrated && startupUserInteracted && isDefaultBrowseState()) {
+                // User already clicked or scrolled the hydrated startup snapshot:
+                // refresh signed file URLs in-place so nothing jumps under their cursor.
+                const freshByUuid = new Map(incoming.map((a) => [a.uuid, a]))
+                for (const existing of dataStore.sampleAssets) {
+                    const fresh = freshByUuid.get(existing.uuid)
+                    if (fresh?.files?.length) {
+                        existing.files = fresh.files
+                    }
                 }
+            } else {
+                // Keep recently cached preview blobs up to MAX_DESCRAMBLED_BLOBS so
+                // navigating into a pack and back stays instant.
+                // Deduplicate INSIDE the new result, never against the previous query.
+                dataStore.sampleAssets = incoming
             }
-            // Deduplicate INSIDE the new result, never against the previous query.
-            dataStore.sampleAssets = incoming
+            startupHydrated = false
         } else {
             dataStore.sampleAssets.push(...incoming)
         }
@@ -321,6 +473,14 @@ async function runFetchAssets() {
         retryPage = null
         dataStore.total_records = searchResult.response_metadata.records
         dataStore.total_pages = searchResult.items.length === 0 ? page : searchResult.pagination_metadata.totalPages
+        if (page === 1 && isDefaultBrowseState() && incoming.length > 0) {
+            saveStartupCache(
+                incoming,
+                searchResult.tag_summary,
+                dataStore.total_records,
+                dataStore.total_pages
+            )
+        }
         for (const entry of searchResult.tag_summary) {
             dataStore.tagLabels[entry.tag.uuid] = entry.tag.label
             if (entry.tag.taxonomy) dataStore.tagTaxonomies[entry.tag.uuid] = entry.tag.taxonomy.name
@@ -385,24 +545,17 @@ async function loadDescrambledSampleURL(sampleAsset: SampleAsset, silent: boolea
     // bails out early. This bites samples in a collection whose cached CDN url has
     // expired and couldn't be refreshed (see refreshCollectionUrls).
     try {
-        let response = await fetchBinaryResponse(sampleAsset.files[0].url)
-        if (!response.ok) {
-            // The presigned url likely expired mid-session. Re-resolve it from the
-            // parent pack and retry once before giving up.
-            const refreshed = await refreshSampleUrl(sampleAsset)
-            if (refreshed) {
-                response = await fetchBinaryResponse(sampleAsset.files[0].url)
-            }
-        }
-        if (!response.ok) {
-            throw new Error(
-                `Sample fetch failed (${response.status} ${response.statusText}) — the CDN url is likely expired`
-            )
-        }
-
-        const data = new Uint8Array(await response.arrayBuffer())
+        const data = await fetchSampleRawBytes(sampleAsset)
 
         const descrambledData = descrambleSample(data)
+
+        descrambledBytesCache.delete(sampleAsset.uuid)
+        descrambledBytesCache.set(sampleAsset.uuid, descrambledData)
+        while (descrambledBytesCache.size > MAX_DESCRAMBLED_BYTES_CACHE) {
+            const oldest = descrambledBytesCache.keys().next().value
+            if (oldest !== undefined) descrambledBytesCache.delete(oldest)
+            else break
+        }
 
         const blob = new Blob([descrambledData], {
             type: "audio/mp3",
@@ -435,25 +588,7 @@ export async function getDescrambledSampleBytes(
 
     try {
         throwIfAborted()
-        let response = await fetchBinaryResponse(sampleAsset.files[0].url, signal)
-        if (!response.ok) {
-            const refreshed = await refreshSampleUrl(sampleAsset)
-            if (refreshed) {
-                throwIfAborted()
-                response = await fetchBinaryResponse(
-                    sampleAsset.files[0].url,
-                    signal
-                )
-            }
-        }
-        if (!response.ok) {
-            throw new Error(
-                `Sample fetch failed (${response.status} ${response.statusText}) — the CDN url is likely expired`
-            )
-        }
-
-        throwIfAborted()
-        const data = new Uint8Array(await response.arrayBuffer())
+        const data = await fetchSampleRawBytes(sampleAsset, signal)
         throwIfAborted()
         return descrambleSample(data)
     } finally {
@@ -462,6 +597,7 @@ export async function getDescrambledSampleBytes(
 }
 
 export function freeDescrambledSample(uuid: string) {
+    descrambledBytesCache.delete(uuid)
     // Free any pitch-shifted variants of this sample first
     for (const key of [...dataStore.transposedSamples.keys()]) {
         if (key.startsWith(`${uuid}:`)) {
@@ -527,13 +663,22 @@ async function loadTransposedSampleURL(
 
     try {
         const descrambledURL = await getDescrambledSampleURL(sampleAsset, { silent })
-        const buffer = await decodeAudioFromURL(descrambledURL)
+        const cachedBytes = descrambledBytesCache.get(sampleAsset.uuid)
+        const buffer = cachedBytes
+            ? await decodeAudioFromArrayBuffer(
+                  cachedBytes.buffer.slice(
+                      cachedBytes.byteOffset,
+                      cachedBytes.byteOffset + cachedBytes.byteLength
+                  )
+              )
+            : await decodeAudioFromURL(descrambledURL)
         const { wavData } = await renderAudioBufferToWav(buffer, {
             semitones,
             profile,
             tempoRatio: 1,
             trimStartSeconds: 0,
             maxDurationSeconds: null,
+            priority: silent ? "background" : "high",
         })
         const blobURL = window.URL.createObjectURL(
             new Blob([wavData], { type: "audio/wav" })
@@ -557,6 +702,44 @@ export async function getPlaybackSampleURL(
     return await getTransposedSampleURL(sampleAsset, semitones, options)
 }
 
+let activePrefetches = 0
+let prefetchResumeTimer: ReturnType<typeof setTimeout> | null = null
+let visiblePrefetchQueue: SampleAsset[] = []
+
+function drainPrefetchQueue() {
+    if (visiblePrefetchQueue.length === 0) return
+    if (loading.samplesCount > 0) {
+        if (prefetchResumeTimer === null) {
+            prefetchResumeTimer = setTimeout(() => {
+                prefetchResumeTimer = null
+                drainPrefetchQueue()
+            }, 40)
+        }
+        return
+    }
+    while (
+        activePrefetches < MAX_PREFETCH_CONCURRENCY &&
+        visiblePrefetchQueue.length > 0 &&
+        loading.samplesCount === 0
+    ) {
+        const next = visiblePrefetchQueue.shift()!
+        if (
+            !next?.uuid ||
+            dataStore.descrambledSamples.has(next.uuid) ||
+            previewDownloads.has(next.uuid)
+        ) {
+            continue
+        }
+        activePrefetches++
+        void getDescrambledSampleURL(next, { silent: true })
+            .catch(() => {})
+            .finally(() => {
+                activePrefetches = Math.max(0, activePrefetches - 1)
+                drainPrefetchQueue()
+            })
+    }
+}
+
 /**
  * Warms the in-memory MP3 preview blob cache without writing anything to disk,
  * flashing loading spinners, or queueing heavy Web Worker pitch-shift jobs,
@@ -564,12 +747,111 @@ export async function getPlaybackSampleURL(
  */
 export function prefetchSamplePreview(sampleAsset: SampleAsset) {
     if (
+        !sampleAsset?.uuid ||
         dataStore.descrambledSamples.has(sampleAsset.uuid) ||
-        previewDownloads.size >= 2
+        previewDownloads.has(sampleAsset.uuid)
     ) {
         return
     }
-    void getDescrambledSampleURL(sampleAsset, { silent: true }).catch(() => {})
+    if (activePrefetches >= MAX_PREFETCH_CONCURRENCY) {
+        // Put high-intent hover/next-row sample at the front of the queue.
+        visiblePrefetchQueue = [
+            sampleAsset,
+            ...visiblePrefetchQueue.filter((s) => s.uuid !== sampleAsset.uuid),
+        ].slice(0, 12)
+        drainPrefetchQueue()
+        return
+    }
+    activePrefetches++
+    void getDescrambledSampleURL(sampleAsset, { silent: true })
+        .catch(() => {})
+        .finally(() => {
+            activePrefetches = Math.max(0, activePrefetches - 1)
+            drainPrefetchQueue()
+        })
+}
+
+/**
+ * High-intent preview warmer (hover, mousedown, or next-row during playback):
+ * warms the MP3 immediately and, when Transpose is active, also pre-renders
+ * the transposed WAV on the warm Signalsmith worker so clicking plays in ~0ms.
+ */
+export function prefetchPlaybackPreview(
+    sampleAsset: SampleAsset,
+    options: { eager?: boolean } = {}
+) {
+    if (!sampleAsset?.uuid) return
+    const semitones = semitonesFor(sampleAsset)
+    const eager = options.eager ?? false
+
+    if (!semitones) {
+        prefetchSamplePreview(sampleAsset)
+        return
+    }
+
+    const transposeKey = `${sampleAsset.uuid}:${semitones}:${renderProfileKey(sampleAsset)}`
+    if (
+        dataStore.transposedSamples.has(transposeKey) ||
+        previewRenders.has(transposeKey)
+    ) {
+        return
+    }
+
+    const startTranspose = () => {
+        if (
+            dataStore.transposedSamples.has(transposeKey) ||
+            previewRenders.has(transposeKey)
+        ) {
+            return
+        }
+        if (!eager && (loading.samplesCount > 0 || !isAudioRenderWorkerIdle())) {
+            return
+        }
+        void getTransposedSampleURL(sampleAsset, semitones, { silent: true }).catch(
+            () => {}
+        )
+    }
+
+    if (dataStore.descrambledSamples.has(sampleAsset.uuid)) {
+        startTranspose()
+        return
+    }
+
+    if (eager) {
+        void getDescrambledSampleURL(sampleAsset, { silent: true })
+            .then(startTranspose)
+            .catch(() => {})
+        return
+    }
+
+    if (activePrefetches >= MAX_PREFETCH_CONCURRENCY) {
+        prefetchSamplePreview(sampleAsset)
+        return
+    }
+
+    activePrefetches++
+    void getDescrambledSampleURL(sampleAsset, { silent: true })
+        .then(startTranspose)
+        .catch(() => {})
+        .finally(() => {
+            activePrefetches = Math.max(0, activePrefetches - 1)
+            drainPrefetchQueue()
+        })
+}
+
+/**
+ * Silently pre-warms the currently visible viewport rows' raw MP3s over the
+ * pooled keep-alive Rust HTTP client so scrolling down and clicking plays
+ * instantly from RAM. Always yields to active user-clicked playback.
+ */
+export function prefetchVisibleSamples(samples: SampleAsset[]) {
+    visiblePrefetchQueue = samples.filter(
+        (asset) =>
+            asset?.uuid &&
+            !dataStore.descrambledSamples.has(asset.uuid) &&
+            !previewDownloads.has(asset.uuid)
+    )
+    drainPrefetchQueue()
 }
 
 /** Drops every cached pitch-shifted blob (e.g. after transpose settings change). */

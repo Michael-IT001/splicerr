@@ -32,13 +32,17 @@
         storeCallbacks,
         queryStore,
         fetchAssets,
+        hydrateStartupCache,
+        markStartupInteracted,
         DEFAULT_SORT,
         randomSeed,
         openPackSamples,
         closePackSamples,
         fetchNextPage,
+        prefetchVisibleSamples,
         toggleSearchTag,
     } from "$lib/shared/store.svelte"
+    import { warmupAudioRenderWorker } from "$lib/shared/audio-render-worker-client"
     import KeySelect from "$lib/components/key-select.svelte"
     import CollectionsSidebar from "$lib/components/collections-sidebar.svelte"
     import { viewStore, toggleCollectionTag } from "$lib/shared/view.svelte"
@@ -290,14 +294,45 @@
     //             Number(dataStore.tags.includes(a.tag.uuid))
     //     )
 
+    let visiblePrefetchTimer: ReturnType<typeof setTimeout> | null = null
+    let lastVisibleKey = ""
+
+    function handleVisibleSamplesChange(visible: (typeof shownSamples)[number][]) {
+        if (dawSync.connected || visible.length === 0) return
+        const targetSlice = visible.slice(0, 14)
+        const key = targetSlice.map((s) => s.uuid).join(",")
+        if (key === lastVisibleKey) return
+        lastVisibleKey = key
+
+        if (visiblePrefetchTimer !== null) {
+            clearTimeout(visiblePrefetchTimer)
+            visiblePrefetchTimer = null
+        }
+
+        // First paint starts immediately; scrolling settles briefly (40ms)
+        // before warming visible rows + directional look-ahead over Rust pool.
+        const delay = dataStore.descrambledSamples.size === 0 ? 0 : 40
+        if (delay === 0) {
+            prefetchVisibleSamples(targetSlice)
+        } else {
+            visiblePrefetchTimer = setTimeout(() => {
+                visiblePrefetchTimer = null
+                prefetchVisibleSamples(targetSlice)
+            }, delay)
+        }
+    }
+
     onMount(() => {
         const viewport = viewportRef
         const onScroll = () => {
+            if (viewportRef.scrollTop > 40) {
+                markStartupInteracted()
+            }
             if (
                 viewStore.mode === "browse" &&
                 !loading.assets &&
                 viewportRef.scrollTop + viewportRef.clientHeight >=
-                    viewportRef.scrollHeight - viewportRef.clientHeight
+                    viewportRef.scrollHeight - viewportRef.clientHeight * 2.5
             ) {
                 void fetchNextPage()
             }
@@ -306,8 +341,18 @@
 
         searchInputRef.focus()
 
+        // Hydrate cached default Browse snapshot synchronously (< 5ms) so
+        // waveforms & SSD-cached samples are playable immediately on launch,
+        // while live GraphQL refreshes in the background.
+        hydrateStartupCache()
         fetchAssets()
+        const warmupTimer = setTimeout(() => warmupAudioRenderWorker(), 350)
         return () => {
+            clearTimeout(warmupTimer)
+            if (visiblePrefetchTimer !== null) {
+                clearTimeout(visiblePrefetchTimer)
+                visiblePrefetchTimer = null
+            }
             viewport.removeEventListener("scroll", onScroll)
             storeCallbacks.onbeforedataupdate = null
             storeCallbacks.onbeforetagsupdate = null
@@ -607,7 +652,11 @@
     >
         <div class="flex flex-col pb-4 min-h-full">
             {#if shownSamples.length > 0}
-            <VirtualSampleList samples={shownSamples} viewport={viewportRef}>
+            <VirtualSampleList
+                samples={shownSamples}
+                viewport={viewportRef}
+                onvisiblechange={handleVisibleSamplesChange}
+            >
             {#snippet row(sampleAsset, index)}
                 {@const selected =
                     globalAudio.currentAsset?.uuid == sampleAsset.uuid}

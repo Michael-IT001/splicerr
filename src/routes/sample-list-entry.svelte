@@ -13,11 +13,12 @@
     import LoaderCircle from "lucide-svelte/icons/loader-circle"
     import {
         dataStore,
-        prefetchSamplePreview,
+        prefetchPlaybackPreview,
         toggleSearchTag,
         searchTagCount,
     } from "$lib/shared/store.svelte"
     import { cn, formatKey } from "$lib/utils"
+    import { getSampleWaveformUrl } from "$lib/shared/fast-fetch"
     import { loading } from "$lib/shared/loading.svelte"
     import { assetIcons } from "$lib/shared/icons.svelte"
     import {
@@ -192,8 +193,8 @@
         if (hoverPrefetchTimer !== null) window.clearTimeout(hoverPrefetchTimer)
         hoverPrefetchTimer = window.setTimeout(() => {
             hoverPrefetchTimer = null
-            prefetchSamplePreview(sampleAsset)
-        }, 80)
+            prefetchPlaybackPreview(sampleAsset)
+        }, 60)
     }}
     onmouseleave={() => {
         if (hoverPrefetchTimer !== null) {
@@ -205,7 +206,7 @@
         wasSelectedOnMouseDown = selected
         globalAudio.selectSampleAsset(sampleAsset, false)
         if (!dawSync.connected) {
-            prefetchSamplePreview(sampleAsset)
+            prefetchPlaybackPreview(sampleAsset, { eager: true })
         }
     }}
     onclick={handleRowClick}
@@ -285,7 +286,7 @@
         </div>
     </div>
     <Waveform
-        src={sampleAsset.files[1]?.url ?? ""}
+        src={getSampleWaveformUrl(sampleAsset)}
         progress={waveformProgress}
         onseek={(progress) => {
             if (isDawTransportActive()) {
